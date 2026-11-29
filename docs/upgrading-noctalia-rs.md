@@ -65,9 +65,8 @@ nix flake update banki
 ```
 
 Then rebuild with the usual generation script. The new store path is written
-into the Noctalia configuration. The plugin data directory keeps the sync key,
-the tinted icon, and the sync lock, so no migration is needed.
-
+into the Noctalia configuration. The plugin data directory keeps the tinted
+icon, so no migration is needed.
 Verify:
 
 ```sh

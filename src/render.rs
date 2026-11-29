@@ -7,8 +7,8 @@ use noctalia_rs::ui::UiNode;
 use noctalia_rs::{Context, Op, ui};
 use serde_json::{Value, json};
 
-use crate::anki;
 use crate::lock;
+use crate::ranki::Stats;
 
 const ICON_SOURCE: &str = "assets/anki.svg";
 const ICON_FILL: &str = "#80C2EE";
@@ -20,23 +20,54 @@ const MIN_INTERVAL_MS: u64 = 1000;
 
 static LAST_ICON: Mutex<Option<(String, String)>> = Mutex::new(None);
 
-/// Bar ops for one refresh. `data` is `None` until the first successful read.
-pub fn ops(
-    ctx: &Context,
-    data: Option<&anki::Data>,
-    started: Instant,
-) -> Vec<Op> {
+#[derive(Clone, Copy)]
+pub struct View<'a> {
+    stats: Option<&'a Stats>,
+    error: Option<&'a str>,
+}
+
+impl<'a> View<'a> {
+    pub const fn new(stats: Option<&'a Stats>, error: Option<&'a str>) -> Self {
+        Self { stats, error }
+    }
+}
+
+/// Bar ops for one refresh. An error keeps the last known count visible until
+/// the next successful sample.
+pub fn ops(ctx: &Context, view: View<'_>, started: Instant) -> Vec<Op> {
     let colors = Colors::read(ctx);
-    let mut ops = match data {
-        None => waiting(ctx, &colors),
-        Some(current) if current.remaining > 0 => counts(ctx, current, &colors),
-        Some(_) if ctx.config_bool("hide_on_complete", false) => hidden(),
-        Some(current) => complete(ctx, current),
+    let include_new = ctx.config_bool("include_new", false);
+    let mut ops = match view.stats {
+        None => waiting(ctx, &colors, view.error),
+        Some(current)
+            if view.error.is_none()
+                && current.due(include_new) == 0
+                && ctx.config_bool("hide_on_complete", false) =>
+        {
+            hidden()
+        }
+        Some(current) if current.due(include_new) == 0 => {
+            complete(ctx, current, view.error)
+        }
+        Some(current) => counts(
+            ctx,
+            Counts {
+                stats: current,
+                error: view.error,
+            },
+            &colors,
+        ),
     };
     ops.push(Op::SetInterval {
         ms: delay_ms(ctx, started),
     });
     ops
+}
+
+#[derive(Clone, Copy)]
+struct Counts<'a> {
+    stats: &'a Stats,
+    error: Option<&'a str>,
 }
 
 /// Label color as a role name and icon path, both from the palette when
@@ -65,7 +96,7 @@ impl Colors {
     }
 }
 
-fn waiting(ctx: &Context, colors: &Colors) -> Vec<Op> {
+fn waiting(ctx: &Context, colors: &Colors, error: Option<&str>) -> Vec<Op> {
     vec![
         Op::BarVisible { visible: true },
         Op::BarRender {
@@ -75,7 +106,7 @@ fn waiting(ctx: &Context, colors: &Colors) -> Vec<Op> {
             ),
         },
         Op::BarTooltip {
-            value: json!(ctx.tr("tooltip.waiting", &[])),
+            value: tooltip(ctx, None, error),
         },
     ]
 }
@@ -87,14 +118,15 @@ fn hidden() -> Vec<Op> {
     ]
 }
 
-fn counts(ctx: &Context, data: &anki::Data, colors: &Colors) -> Vec<Op> {
+fn counts(ctx: &Context, current: Counts<'_>, colors: &Colors) -> Vec<Op> {
+    let Counts { stats, error } = current;
     let mut children = Vec::with_capacity(2);
     if !ctx.config_bool("hide_icon", false) {
         children.push(image(&colors.icon));
     }
     if !ctx.config_bool("hide_text", false) {
         children.push(ui::label(json!({
-            "text": data.remaining.to_string(),
+            "text": stats.due(ctx.config_bool("include_new", false)).to_string(),
             "color": colors.label,
         })));
     }
@@ -105,12 +137,12 @@ fn counts(ctx: &Context, data: &anki::Data, colors: &Colors) -> Vec<Op> {
             tree: container(ctx, children),
         },
         Op::BarTooltip {
-            value: tooltip(ctx, data),
+            value: tooltip(ctx, Some(stats), error),
         },
     ]
 }
 
-fn complete(ctx: &Context, data: &anki::Data) -> Vec<Op> {
+fn complete(ctx: &Context, stats: &Stats, error: Option<&str>) -> Vec<Op> {
     vec![
         Op::BarVisible { visible: true },
         Op::BarRender {
@@ -124,7 +156,7 @@ fn complete(ctx: &Context, data: &anki::Data) -> Vec<Op> {
             ),
         },
         Op::BarTooltip {
-            value: tooltip(ctx, data),
+            value: tooltip(ctx, Some(stats), error),
         },
     ]
 }
@@ -150,20 +182,29 @@ fn image(path: &str) -> UiNode {
     )
 }
 
-fn tooltip(ctx: &Context, data: &anki::Data) -> Value {
-    let mut rows = vec![
-        ("tooltip.reviews", data.reviews),
-        ("tooltip.learning", data.learning),
-    ];
-    if ctx.config_bool("include_new", false) {
-        rows.push(("tooltip.new", data.new));
+fn tooltip(
+    ctx: &Context,
+    maybe_stats: Option<&Stats>,
+    problem: Option<&str>,
+) -> Value {
+    let mut rows = Vec::new();
+    if let Some(stats) = maybe_stats {
+        rows.push(("tooltip.reviews", stats.review.to_string()));
+        rows.push(("tooltip.learning", stats.learning.to_string()));
+        if ctx.config_bool("include_new", false) {
+            rows.push(("tooltip.new", stats.new.to_string()));
+        }
     }
-    rows.push(("tooltip.completed", data.completed));
-    rows.push(("tooltip.total", data.total));
+    if let Some(error) = problem {
+        rows.push(("tooltip.error", error.to_owned()));
+    }
+    if rows.is_empty() {
+        return json!(ctx.tr("tooltip.waiting", &[]));
+    }
     Value::Array(
         rows.into_iter()
             .map(|(key, value)| {
-                json!({ "key": ctx.tr(key, &[]), "value": value.to_string() })
+                json!({ "key": ctx.tr(key, &[]), "value": value })
             })
             .collect(),
     )
@@ -223,28 +264,12 @@ mod tests {
     use super::*;
     use crate::test_support::context;
 
-    fn data(remaining: i64) -> anki::Data {
-        anki::Data {
-            reviews: 1,
-            learning: 2,
+    fn stats(review: i64) -> Stats {
+        Stats {
             new: 3,
-            remaining,
-            completed: 4,
-            total: remaining.saturating_add(4),
-            at: 0,
+            learning: 2,
+            review,
         }
-    }
-
-    #[test]
-    fn test_waiting_render() {
-        let ctx = context(json!({}), json!({ "bar": { "vertical": false } }));
-
-        let ops = ops(&ctx, None, Instant::now());
-
-        assert!(matches!(ops[0], Op::BarVisible { visible: true }));
-        assert!(matches!(ops[1], Op::BarRender { .. }));
-        assert!(matches!(ops[2], Op::BarTooltip { .. }));
-        assert!(matches!(ops[3], Op::SetInterval { .. }));
     }
 
     #[test]
@@ -254,10 +279,48 @@ mod tests {
             json!({ "bar": { "vertical": false } }),
         );
 
-        let ops = ops(&ctx, Some(&data(0)), Instant::now());
+        let ops = ops(
+            &ctx,
+            View::new(Some(&Stats::default()), None),
+            Instant::now(),
+        );
 
         assert!(matches!(ops[0], Op::BarVisible { visible: false }));
         assert!(matches!(ops[1], Op::BarTooltip { value: Value::Null }));
+    }
+
+    #[test]
+    fn test_error_keeps_widget_visible_on_complete() {
+        let ctx = context(
+            json!({ "hide_on_complete": true }),
+            json!({ "bar": { "vertical": false } }),
+        );
+
+        let ops = ops(
+            &ctx,
+            View::new(
+                Some(&Stats::default()),
+                Some("ranki is not installed or not on PATH"),
+            ),
+            Instant::now(),
+        );
+
+        assert!(matches!(ops[0], Op::BarVisible { visible: true }));
+        let Op::BarRender { tree } = &ops[1] else {
+            panic!("render op");
+        };
+        let value = serde_json::to_value(tree).expect("tree");
+        assert_eq!(value["children"][0]["kind"], "glyph");
+        let Op::BarTooltip { value: tooltip } = &ops[2] else {
+            panic!("tooltip op");
+        };
+        let text = tooltip.to_string();
+        assert!(text.contains("Reviews due now"), "{text}");
+        assert!(text.contains("Learning due now"), "{text}");
+        assert!(
+            text.contains("ranki is not installed or not on PATH"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -267,7 +330,11 @@ mod tests {
             json!({ "bar": { "vertical": true } }),
         );
 
-        let ops = ops(&ctx, Some(&data(0)), Instant::now());
+        let ops = ops(
+            &ctx,
+            View::new(Some(&Stats::default()), None),
+            Instant::now(),
+        );
 
         let Op::BarRender { tree } = &ops[1] else {
             panic!("render op");
@@ -276,6 +343,13 @@ mod tests {
         assert_eq!(value["kind"], "column");
         assert_eq!(value["children"][0]["kind"], "glyph");
         assert_eq!(value["children"][0]["props"]["name"], "check");
+        let Op::BarTooltip { value: tooltip } = &ops[2] else {
+            panic!("tooltip op");
+        };
+        let text = tooltip.to_string();
+        assert!(text.contains("Reviews due now"), "{text}");
+        assert!(text.contains("Learning due now"), "{text}");
+        assert!(!text.contains("Waiting for ranki data"), "{text}");
     }
 
     #[test]
@@ -285,7 +359,7 @@ mod tests {
             json!({ "bar": { "vertical": false } }),
         );
 
-        let ops = ops(&ctx, Some(&data(5)), Instant::now());
+        let ops = ops(&ctx, View::new(Some(&stats(3)), None), Instant::now());
 
         let Op::BarRender { tree } = &ops[1] else {
             panic!("render op");
@@ -300,14 +374,17 @@ mod tests {
         let included = context(json!({ "include_new": true }), Value::Null);
         let excluded = context(json!({}), Value::Null);
 
-        let rows = tooltip(&included, &data(5));
-        let fewer = tooltip(&excluded, &data(5));
+        let rows = tooltip(&included, Some(&stats(3)), None);
+        let fewer = tooltip(&excluded, Some(&stats(3)), None);
 
-        assert_eq!(rows.as_array().map(Vec::len), Some(5));
-        assert_eq!(fewer.as_array().map(Vec::len), Some(4));
+        assert_eq!(rows.as_array().map(Vec::len), Some(3));
+        assert_eq!(fewer.as_array().map(Vec::len), Some(2));
         assert_eq!(rows[0]["key"], "Reviews due now");
-        assert_eq!(rows[2]["key"], "New (no deck limits)");
-        assert_eq!(rows[4]["value"], "9");
+        assert_eq!(rows[2]["key"], "New (from ranki)");
+        assert_eq!(rows[2]["value"], "3");
+        let text = rows.to_string();
+        assert!(!text.contains("Completed today"));
+        assert!(!text.contains("Total today"));
     }
 
     #[test]

@@ -3,42 +3,11 @@ name = "Banki"
 plugin_api = 56
 author = "DontBlameMe"
 license = "GPL-3.0-or-later"
-description = "Anki due-card count with daily totals for the Noctalia bar."
+description = "Ranki due-card count for the Noctalia bar."
 tags = ["bar", "utility"]
 icon = "sparkles"
 dependencies = []
-assets = ["assets/anki.svg", "sync.py", "LICENSE"]
-
-[[setting]]
-key = "sync_enabled"
-type = "bool"
-label_key = "settings.sync_enabled.label"
-description_key = "settings.sync_enabled.description"
-default = false
-
-[[setting]]
-key = "sync_key"
-type = "string"
-label_key = "settings.sync_key.label"
-description_key = "settings.sync_key.description"
-default = ""
-secret = true
-advanced = true
-
-[[setting]]
-key = "sync_key_file"
-type = "file"
-label_key = "settings.sync_key_file.label"
-description_key = "settings.sync_key_file.description"
-default = ""
-advanced = true
-
-[[setting]]
-key = "collection_path"
-type = "string"
-label_key = "settings.collection_path.label"
-description_key = "settings.collection_path.description"
-default = ""
+assets = ["assets/anki.svg", "LICENSE"]
 
 [[setting]]
 key = "refresh_seconds"
@@ -63,7 +32,7 @@ entry = "bar.luau"
 handler = "dispatch"
 
 [widget.actions]
-left = "exec anki"
+left = "exec ranki"
 
 [[widget.setting]]
 key = "hide_icon"
