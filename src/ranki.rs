@@ -1,8 +1,7 @@
 use std::error::Error as StdError;
 use std::fmt;
-use std::io::{self, ErrorKind};
-use std::process::{Command, ExitStatus};
 use std::result::Result as StdResult;
+use std::str;
 
 pub type Result<T> = StdResult<T, Error>;
 
@@ -17,9 +16,8 @@ impl fmt::Display for Error {
 
 impl StdError for Error {}
 
-#[cfg(test)]
 impl Error {
-    pub fn new(message: impl Into<String>) -> Self {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
         Self(message.into())
     }
 }
@@ -88,9 +86,42 @@ impl Stats {
     }
 }
 
-pub fn sample(runner: &impl Runner) -> Result<Stats> {
-    let stdout = runner.stats()?;
-    parse(&stdout)
+/// One completed `ranki stats` process from Noctalia's async runner.
+#[derive(Clone, Copy)]
+pub enum Status {
+    Complete,
+    TimedOut,
+    Truncated,
+}
+
+/// One completed `ranki stats` process from Noctalia's async runner.
+#[derive(Clone, Copy)]
+pub struct Sample<'a> {
+    pub stdout: &'a [u8],
+    pub stderr: &'a str,
+    pub exit_code: i64,
+    pub status: Status,
+}
+
+pub fn parse_sample(sample: Sample<'_>) -> Result<Stats> {
+    match sample.status {
+        Status::TimedOut => return Err(Error::new("ranki stats timed out")),
+        Status::Truncated => {
+            return Err(Error::new("ranki stats output was truncated"));
+        }
+        Status::Complete => {}
+    }
+    if sample.exit_code != 0 {
+        let detail = sample.stderr.trim();
+        return Err(Error::new(if detail.is_empty() {
+            format!("ranki stats exited with {}", sample.exit_code)
+        } else {
+            format!("ranki stats failed: {detail}")
+        }));
+    }
+    let stdout = str::from_utf8(sample.stdout)
+        .map_err(|_| Error::new("ranki stats printed invalid UTF-8"))?;
+    parse(stdout)
 }
 
 /// Reads `new=N learning=N review=N total=N` from ranki's stdout. Other
@@ -181,9 +212,9 @@ mod tests {
 
     #[test]
     fn test_include_new_adds_new_to_due() {
-        let runner = FakeRunner::output("new=4 learning=1 review=2 total=99");
-
-        let stats = sample(&runner).expect("stats");
+        let stats =
+            parse_sample(successful("new=4 learning=1 review=2 total=99"))
+                .expect("stats");
 
         assert_eq!(stats.due(false), 3);
         assert_eq!(stats.due(true), 7);
@@ -191,20 +222,49 @@ mod tests {
 
     #[test]
     fn test_command_failure_is_reported() {
-        let runner = FakeRunner::error("ranki stats failed: bad credentials");
-
-        let error = sample(&runner).expect_err("failed sample");
+        let error = parse_sample(Sample {
+            stdout: b"",
+            stderr: "bad credentials",
+            exit_code: 1,
+            status: Status::Complete,
+        })
+        .expect_err("failed sample");
 
         assert_eq!(error.to_string(), "ranki stats failed: bad credentials");
     }
 
     #[test]
-    fn test_missing_ranki_is_reported() {
-        let runner = FakeRunner::error("ranki is not installed or not on PATH");
+    fn test_timeout_and_truncation_are_reported() {
+        let timeout = parse_sample(Sample {
+            stdout: b"",
+            stderr: "",
+            exit_code: -1,
+            status: Status::TimedOut,
+        })
+        .expect_err("timeout");
+        let truncated = parse_sample(Sample {
+            stdout: b"new=4",
+            stderr: "",
+            exit_code: 0,
+            status: Status::Truncated,
+        })
+        .expect_err("truncated output");
 
-        let error = sample(&runner).expect_err("missing ranki");
+        assert_eq!(timeout.to_string(), "ranki stats timed out");
+        assert_eq!(truncated.to_string(), "ranki stats output was truncated");
+    }
 
-        assert_eq!(error.to_string(), "ranki is not installed or not on PATH");
+    #[test]
+    fn test_invalid_utf8_is_reported() {
+        let error = parse_sample(Sample {
+            stdout: &[0xff],
+            stderr: "",
+            exit_code: 0,
+            status: Status::Complete,
+        })
+        .expect_err("invalid UTF-8");
+
+        assert_eq!(error.to_string(), "ranki stats printed invalid UTF-8");
     }
 
     #[test]

@@ -1,7 +1,6 @@
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
-use std::time::Instant;
 
 use noctalia_rs::ui::UiNode;
 use noctalia_rs::{Context, Op, ui};
@@ -354,11 +353,7 @@ mod tests {
             json!({ "bar": { "vertical": false } }),
         );
 
-        let ops = ops(
-            &ctx,
-            View::new(Some(&Stats::default()), None),
-            Instant::now(),
-        );
+        let ops = ops(&ctx, View::new(Some(&Stats::default()), None));
 
         assert!(matches!(ops[0], Op::BarVisible { visible: false }));
         assert!(matches!(ops[1], Op::BarTooltip { value: Value::Null }));
@@ -377,7 +372,6 @@ mod tests {
                 Some(&Stats::default()),
                 Some("ranki is not installed or not on PATH"),
             ),
-            Instant::now(),
         );
 
         assert!(matches!(ops[0], Op::BarVisible { visible: true }));
@@ -398,11 +392,7 @@ mod tests {
             json!({ "bar": { "vertical": true } }),
         );
 
-        let ops = ops(
-            &ctx,
-            View::new(Some(&Stats::default()), None),
-            Instant::now(),
-        );
+        let ops = ops(&ctx, View::new(Some(&Stats::default()), None));
 
         let tree = render_tree(&ops);
         assert_eq!(tree["kind"], "column");
@@ -421,7 +411,7 @@ mod tests {
             json!({ "bar": { "vertical": false } }),
         );
 
-        let ops = ops(&ctx, View::new(Some(&stats(3)), None), Instant::now());
+        let ops = ops(&ctx, View::new(Some(&stats(3)), None));
 
         let tree = render_tree(&ops);
         assert_eq!(tree["children"].as_array().map(Vec::len), Some(1));
@@ -500,16 +490,5 @@ mod tests {
         let text = rows.to_string();
         assert!(!text.contains("Completed today"));
         assert!(!text.contains("Total today"));
-    }
-
-    #[test]
-    fn test_refresh_period_clamps_short_values() {
-        let short = context(json!({ "refresh_seconds": "1" }), Value::Null);
-        let invalid = context(json!({ "refresh_seconds": "-10" }), Value::Null);
-        let unset = context(json!({}), Value::Null);
-
-        assert_eq!(refresh_period_ms(&short), 5_000);
-        assert_eq!(refresh_period_ms(&invalid), 5_000);
-        assert_eq!(refresh_period_ms(&unset), 600_000);
     }
 }

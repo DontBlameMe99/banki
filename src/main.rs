@@ -7,9 +7,9 @@ mod test_support;
 use std::env;
 use std::process::ExitCode;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
 
 use noctalia_rs::{Context, Op, Plugin, Result};
+use serde_json::Value;
 
 include!(concat!(env!("OUT_DIR"), "/generated.rs"));
 
@@ -72,9 +72,12 @@ fn dispatch_with(ctx: &Context, runner: &impl ranki::Runner) -> Vec<Op> {
     }
 }
 
-fn refresh(ctx: &Context, runner: &impl ranki::Runner) -> Vec<Op> {
-    let started = Instant::now();
-    match ranki::sample(runner) {
+fn sampled(ctx: &Context) -> Vec<Op> {
+    let result = ctx.payload_str("error").map_or_else(
+        || parse_sample(ctx),
+        |message| Err(ranki::Error::new(message)),
+    );
+    match result {
         Ok(stats) => {
             let current = state::store(stats);
             render::ops(ctx, state::view(Some(&current)), started)
@@ -84,6 +87,37 @@ fn refresh(ctx: &Context, runner: &impl ranki::Runner) -> Vec<Op> {
             render::ops(ctx, state::view(Some(&current)), started)
         }
     }
+}
+
+fn parse_sample(ctx: &Context) -> ranki::Result<ranki::Stats> {
+    let stdout = ctx.payload_bytes("stdout").unwrap_or_default();
+    let stderr = ctx.payload_str("stderr").unwrap_or_default();
+    let timed_out = ctx
+        .payload
+        .get("timed_out")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let stdout_truncated = ctx
+        .payload
+        .get("stdout_truncated")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    ranki::parse_sample(ranki::Sample {
+        stdout: &stdout,
+        stderr: &stderr,
+        exit_code: ctx
+            .payload
+            .get("exit_code")
+            .and_then(Value::as_i64)
+            .unwrap_or(-1),
+        status: if timed_out {
+            ranki::Status::TimedOut
+        } else if stdout_truncated {
+            ranki::Status::Truncated
+        } else {
+            ranki::Status::Complete
+        },
+    })
 }
 
 fn render_cached(ctx: &Context) -> Vec<Op> {
@@ -159,10 +193,11 @@ mod tests {
             Some("...")
         );
         assert!(
-            tooltip_text(&ops)
+            tooltip_text(&missing)
                 .contains("ranki is not installed or not on PATH")
         );
 
+        let ctx = context(json!({}), json!({ "bar": { "vertical": false } }));
         let cached_ops = render_cached(&ctx);
         assert!(
             tooltip_text(&cached_ops)
@@ -180,7 +215,22 @@ mod tests {
         refresh(&ctx, &broken);
         let good = FakeRunner::output("new=1 learning=2 review=3 total=9");
 
-        let ops = refresh(&ctx, &good);
+        assert!(!tooltip_text(&good).contains("Ranki stats failed"));
+        assert_eq!(rendered_number(&good).as_deref(), Some("5"));
+        reset();
+    }
+
+    #[test]
+    fn test_cached_render_keeps_count_without_timer_write() {
+        let _serial = lock(&TEST_SERIAL);
+        reset();
+        sample("new=1 learning=2 review=3 total=9");
+        let mut ctx =
+            context(json!({}), json!({ "bar": { "vertical": false } }));
+        ctx.event = "render".to_owned();
+        ctx.payload = json!({ "source": "load" });
+
+        let ops = dispatch(&ctx).expect("dispatch");
 
         assert!(!tooltip_text(&ops).contains("Ranki stats failed"));
         assert_eq!(
