@@ -1,31 +1,22 @@
-mod anki;
-mod cli;
+mod ranki;
 mod render;
-mod sync;
 #[cfg(test)]
 mod test_support;
 
 use std::env;
-use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-use noctalia_rs::{Context, Op, Plugin, Result, unix_seconds};
-use serde_json::Value;
+use noctalia_rs::{Context, Op, Plugin, Result};
 
 include!(concat!(env!("OUT_DIR"), "/generated.rs"));
 
 const TRANSLATIONS: &[(&str, &str)] = &[
-    ("settings.collection_path.label", "Collection path"),
-    (
-        "settings.collection_path.description",
-        "Path to collection.anki2 or its profile folder. Leave empty to use the only Anki profile under ~/.local/share/Anki2.",
-    ),
     ("settings.refresh_seconds.label", "Refresh interval"),
     (
         "settings.refresh_seconds.description",
-        "Seconds between checks, 600 by default. Cards due later still become due between checks.",
+        "Seconds between ranki checks, 600 by default. Cards due later appear at the next refresh.",
     ),
     ("settings.hide_icon.label", "Hide icon"),
     ("settings.hide_text.label", "Hide number"),
@@ -33,50 +24,35 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("settings.follow_accent.label", "Follow accent colors"),
     (
         "settings.follow_accent.description",
-        "Tints the Anki icon, number, and fill from the palette. Off uses Anki blue.",
+        "Tints the icon and number from the palette. Off uses the bundled icon color.",
     ),
     ("settings.include_new.label", "Include new cards"),
     (
         "settings.include_new.description",
-        "Counts every new card. Anki deck limits are not applied, so this is an upper bound.",
-    ),
-    ("settings.sync_enabled.label", "Sync with AnkiWeb"),
-    (
-        "settings.sync_enabled.description",
-        "Sync the local collection before each check. Needs an AnkiWeb sync key and network access.",
-    ),
-    ("settings.sync_key.label", "AnkiWeb sync key"),
-    (
-        "settings.sync_key.description",
-        "Private sync key used only when sync is enabled. Stored in Noctalia settings.",
-    ),
-    ("settings.sync_key_file.label", "AnkiWeb sync key file"),
-    (
-        "settings.sync_key_file.description",
-        "Read the key from this file instead of the setting above. Useful with sops-managed secrets.",
+        "Adds the new count reported by ranki to the badge.",
     ),
     ("tooltip.reviews", "Reviews due now"),
     ("tooltip.learning", "Learning due now"),
-    ("tooltip.new", "New (no deck limits)"),
-    ("tooltip.completed", "Completed today"),
-    ("tooltip.total", "Total today"),
-    ("tooltip.waiting", "Waiting for Anki data"),
+    ("tooltip.new", "New (from ranki)"),
+    ("tooltip.error", "Ranki stats failed"),
+    ("tooltip.waiting", "Waiting for ranki data"),
 ];
 
-/// Last successful count, reused when a read fails.
-static DATA: Mutex<Option<anki::Data>> = Mutex::new(None);
+/// Last successful stats, if any, and the latest error.
+static DATA: Mutex<Option<State>> = Mutex::new(None);
+
+#[derive(Clone)]
+struct State {
+    stats: Option<ranki::Stats>,
+    error: Option<String>,
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        Some("sample") => cli::sample(&args),
-        Some("bench") => cli::bench(&args),
-        _ => noctalia_rs::run(&plugin_with_translations()),
-    }
+    noctalia_rs::run(&plugin_with_translations())
 }
 
 fn plugin_with_translations() -> Plugin {
@@ -90,86 +66,88 @@ fn plugin_with_translations() -> Plugin {
     reason = "the generated handler type returns Result"
 )]
 fn dispatch(ctx: &Context) -> Result<Vec<Op>> {
+    let runner = ranki::CommandRunner;
     match ctx.event.as_str() {
-        "render" | "update" | "refresh" | "resume" => Ok(refresh(ctx)),
+        "render" | "update" | "refresh" | "resume" => Ok(refresh(ctx, &runner)),
         "ipc" if ctx.payload_str("event").as_deref() == Some("refresh") => {
-            Ok(refresh(ctx))
+            Ok(refresh(ctx, &runner))
         }
-        "config_changed" => {
-            let _ = sync::prepare_key(ctx);
-            Ok(render::ops(ctx, cached().as_ref(), Instant::now()))
-        }
+        "config_changed" => Ok(render_cached(ctx)),
         _ => Ok(Vec::new()),
     }
 }
 
-fn refresh(ctx: &Context) -> Vec<Op> {
+fn refresh(ctx: &Context, runner: &impl ranki::Runner) -> Vec<Op> {
     let started = Instant::now();
-    sample(ctx).map_or_else(
-        || render::ops(ctx, cached().as_ref(), started),
-        |data| {
-            store(data.clone());
-            render::ops(ctx, Some(&data), started)
-        },
+    match ranki::sample(runner) {
+        Ok(stats) => {
+            store(State {
+                stats: Some(stats.clone()),
+                error: None,
+            });
+            render::ops(ctx, render::View::new(Some(&stats), None), started)
+        }
+        Err(error) => {
+            let message = error.to_string();
+            let mut guard = lock(&DATA);
+            let entry = guard.get_or_insert_with(|| State {
+                stats: None,
+                error: None,
+            });
+            entry.error = Some(message.clone());
+            render::ops(
+                ctx,
+                render::View::new(entry.stats.as_ref(), Some(&message)),
+                started,
+            )
+        }
+    }
+}
+
+fn render_cached(ctx: &Context) -> Vec<Op> {
+    let state = cached();
+    render::ops(
+        ctx,
+        render::View::new(
+            state.as_ref().and_then(|entry| entry.stats.as_ref()),
+            state.as_ref().and_then(|entry| entry.error.as_deref()),
+        ),
+        Instant::now(),
     )
 }
 
-/// Fresh counts, or `None` when the collection or the sync is unavailable.
-fn sample(ctx: &Context) -> Option<anki::Data> {
-    let configured = ctx.config_str("collection_path").unwrap_or_default();
-    let collection =
-        anki::collection_path(&configured, &plugin_dir(ctx)).ok()?;
-    if !sync::sync_if_enabled(ctx, &collection) {
-        return None;
-    }
-    let include_new = ctx.config_bool("include_new", false);
-    anki::sample(&collection, include_new, unix_seconds()).ok()
-}
-
-fn plugin_dir(ctx: &Context) -> PathBuf {
-    if let Some(dir) = ctx.host("pluginDir").and_then(Value::as_str) {
-        return PathBuf::from(dir);
-    }
-    env::current_exe()
-        .ok()
-        .and_then(|path| path.parent().map(Path::to_path_buf))
-        .unwrap_or_default()
-}
-
-fn cached() -> Option<anki::Data> {
+fn cached() -> Option<State> {
     lock(&DATA).clone()
 }
 
-fn store(data: anki::Data) {
-    *lock(&DATA) = Some(data);
+fn store(state: State) {
+    *lock(&DATA) = Some(state);
 }
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-    use std::path::{Path, PathBuf};
-    use std::process;
+    use std::sync::Mutex;
 
     use serde_json::json;
 
     use super::*;
     use crate::test_support::context;
 
-    fn due_collection(dir: &Path) -> PathBuf {
-        let _ = fs::create_dir_all(dir);
-        let path = dir.join("collection.anki2");
-        let conn = rusqlite::Connection::open(&path).expect("collection");
-        conn.execute_batch(
-            "CREATE TABLE col (crt INTEGER);
-             CREATE TABLE config (key TEXT PRIMARY KEY, val);
-             CREATE TABLE cards (id INTEGER PRIMARY KEY, queue INTEGER, due INTEGER);
-             CREATE TABLE revlog (id INTEGER, type INTEGER);
-             INSERT INTO col (crt) VALUES (0);
-             INSERT INTO config (key, val) VALUES ('schedVer', '1');
-             INSERT INTO cards (id, queue, due) VALUES (1, 2, 0), (2, 2, 0), (3, 2, 0);",
-        )
-        .expect("schema");
-        path
+    static TEST_SERIAL: Mutex<()> = Mutex::new(());
+
+    #[derive(Clone)]
+    struct FakeRunner {
+        stdout: ranki::Result<String>,
+    }
+
+    impl ranki::Runner for FakeRunner {
+        fn stats(&self) -> ranki::Result<String> {
+            self.stdout.clone()
+        }
+    }
+
+    fn reset() {
+        *lock(&DATA) = None;
     }
 
     fn rendered_number(ops: &[Op]) -> Option<String> {
@@ -186,21 +164,86 @@ mod tests {
         label["props"]["text"].as_str().map(str::to_owned)
     }
 
+    fn tooltip_text(ops: &[Op]) -> String {
+        let tooltip = ops
+            .iter()
+            .find(|op| matches!(op, Op::BarTooltip { .. }))
+            .expect("tooltip op");
+        let Op::BarTooltip { value } = tooltip else {
+            panic!("tooltip op");
+        };
+        value.to_string()
+    }
+
     #[test]
-    fn test_refresh_events_read_counts() {
-        let dir =
-            env::temp_dir().join(format!("banki-cards-{}", process::id()));
-        let collection = due_collection(&dir);
-        let mut ctx = context(
-            json!({ "collection_path": collection.to_str().unwrap_or_default() }),
-            json!({ "bar": { "vertical": false } }),
+    fn test_failed_refresh_keeps_last_count_and_reports_error() {
+        let _serial = lock(&TEST_SERIAL);
+        reset();
+        let ctx = context(json!({}), json!({ "bar": { "vertical": false } }));
+        let good = FakeRunner {
+            stdout: Ok("new=4 learning=2 review=3 total=99".to_owned()),
+        };
+
+        let first = refresh(&ctx, &good);
+
+        assert_eq!(rendered_number(&first).as_deref(), Some("5"));
+
+        let broken = FakeRunner {
+            stdout: Err(ranki::Error::new("ranki stats failed: bad output")),
+        };
+        let second = refresh(&ctx, &broken);
+
+        assert_eq!(rendered_number(&second).as_deref(), Some("5"));
+        assert!(
+            tooltip_text(&second).contains("ranki stats failed: bad output")
+        );
+        reset();
+    }
+
+    #[test]
+    fn test_missing_ranki_shows_error_before_first_count() {
+        let _serial = lock(&TEST_SERIAL);
+        reset();
+        let ctx = context(json!({}), json!({ "bar": { "vertical": false } }));
+        let missing = FakeRunner {
+            stdout: Err(ranki::Error::new(
+                "ranki is not installed or not on PATH",
+            )),
+        };
+
+        let ops = refresh(&ctx, &missing);
+
+        assert_eq!(rendered_number(&ops).as_deref(), Some("..."));
+        assert!(
+            tooltip_text(&ops)
+                .contains("ranki is not installed or not on PATH")
         );
 
-        for event in ["render", "refresh", "resume"] {
-            ctx.event = event.to_owned();
-            let ops = dispatch(&ctx).expect("dispatch");
-            assert_eq!(rendered_number(&ops).as_deref(), Some("3"), "{event}");
-        }
-        let _ = fs::remove_dir_all(&dir);
+        let cached_ops = render_cached(&ctx);
+        assert!(
+            tooltip_text(&cached_ops)
+                .contains("ranki is not installed or not on PATH")
+        );
+        reset();
+    }
+
+    #[test]
+    fn test_successful_refresh_clears_previous_error() {
+        let _serial = lock(&TEST_SERIAL);
+        reset();
+        let ctx = context(json!({}), json!({ "bar": { "vertical": false } }));
+        let broken = FakeRunner {
+            stdout: Err(ranki::Error::new("ranki stats failed")),
+        };
+        refresh(&ctx, &broken);
+        let good = FakeRunner {
+            stdout: Ok("new=1 learning=2 review=3 total=9".to_owned()),
+        };
+
+        let ops = refresh(&ctx, &good);
+
+        assert!(!tooltip_text(&ops).contains("Ranki stats failed"));
+        assert_eq!(rendered_number(&ops).as_deref(), Some("5"));
+        reset();
     }
 }

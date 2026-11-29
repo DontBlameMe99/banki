@@ -4,7 +4,7 @@ version = "0.4.2"
 edition = "2024"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/DontBlameMeDev/banki"
-description = "Anki due-card count with daily totals for the Noctalia bar."
+description = "Ranki due-card count for the Noctalia bar."
 publish = false
 
 [[bin]]
@@ -12,9 +12,7 @@ name = "banki-helper"
 path = "src/main.rs"
 
 [dependencies]
-chrono = { version = "0.4.41", default-features = false, features = ["clock"] }
 noctalia-rs = "0.4"
-rusqlite = { version = "0.38", features = ["bundled"] }
 serde_json = "1"
 
 [build-dependencies]

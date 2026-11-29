@@ -4,46 +4,10 @@ version = "0.4.2"
 plugin_api = 56
 author = "DontBlameMe"
 license = "GPL-3.0-or-later"
-description = "Anki due-card count with daily totals for the Noctalia bar."
+description = "Ranki due-card count for the Noctalia bar."
 tags = ["bar", "utility"]
 icon = "sparkles"
 dependencies = []
-
-
-  [[setting]]
-key = "sync_enabled"
-label_key = "settings.sync_enabled.label"
-description_key = "settings.sync_enabled.description"
-type = "bool"
-default = false
-
-
-  [[setting]]
-key = "sync_key"
-label_key = "settings.sync_key.label"
-description_key = "settings.sync_key.description"
-advanced = true
-secret = true
-type = "string"
-default = ""
-
-
-  [[setting]]
-key = "sync_key_file"
-label_key = "settings.sync_key_file.label"
-description_key = "settings.sync_key_file.description"
-advanced = true
-type = "file"
-default = ""
-extensions = []
-
-
-  [[setting]]
-key = "collection_path"
-label_key = "settings.collection_path.label"
-description_key = "settings.collection_path.description"
-type = "string"
-default = ""
 
 
   [[setting]]
@@ -68,7 +32,7 @@ default = false
 id = "banki"
 entry = "bar.luau"
 [widget.actions]
-left = "exec anki"
+left = "exec ranki"
 
   [[widget.setting]]
 key = "hide_icon"

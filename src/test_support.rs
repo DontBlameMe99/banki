@@ -13,10 +13,9 @@ fn translations() -> Value {
         "tooltip": {
             "reviews": "Reviews due now",
             "learning": "Learning due now",
-            "new": "New (no deck limits)",
-            "completed": "Completed today",
-            "total": "Total today",
-            "waiting": "Waiting for Anki data"
+            "new": "New (from ranki)",
+            "error": "Ranki stats failed",
+            "waiting": "Waiting for ranki data"
         }
     })
 }

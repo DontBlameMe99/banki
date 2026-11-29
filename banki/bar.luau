@@ -2,7 +2,7 @@
 --!nolint FunctionUnused
 
 local bridge = require("./lib/bridge.luau")
-bridge.setup("banki", { "sync_enabled", "sync_key", "sync_key_file", "collection_path", "refresh_seconds", "include_new", "hide_icon", "hide_text", "hide_on_complete", "follow_accent" })
+bridge.setup("banki", { "refresh_seconds", "include_new", "hide_icon", "hide_text", "hide_on_complete", "follow_accent" })
 local function refreshInterval()
   local seconds = tonumber(noctalia.getConfig("refresh_seconds")) or 600
   noctalia.setUpdateInterval(math.max(seconds, 5) * 1000)

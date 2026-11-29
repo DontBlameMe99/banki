@@ -1,11 +1,7 @@
 {
   "settings": {
-    "collection_path": {
-      "description": "Path to collection.anki2 or its profile folder. Leave empty to use the only Anki profile under ~/.local/share/Anki2.",
-      "label": "Collection path"
-    },
     "follow_accent": {
-      "description": "Tints the Anki icon, number, and fill from the palette. Off uses Anki blue.",
+      "description": "Tints the icon and number from the palette. Off uses the bundled icon color.",
       "label": "Follow accent colors"
     },
     "hide_icon": {
@@ -18,32 +14,19 @@
       "label": "Hide number"
     },
     "include_new": {
-      "description": "Counts every new card. Anki deck limits are not applied, so this is an upper bound.",
+      "description": "Adds the new count reported by ranki to the badge.",
       "label": "Include new cards"
     },
     "refresh_seconds": {
-      "description": "Seconds between checks, 600 by default. Cards due later still become due between checks.",
+      "description": "Seconds between ranki checks, 600 by default. Cards due later appear at the next refresh.",
       "label": "Refresh interval"
-    },
-    "sync_enabled": {
-      "description": "Sync the local collection before each check. Needs an AnkiWeb sync key and network access.",
-      "label": "Sync with AnkiWeb"
-    },
-    "sync_key": {
-      "description": "Private sync key used only when sync is enabled. Stored in Noctalia settings.",
-      "label": "AnkiWeb sync key"
-    },
-    "sync_key_file": {
-      "description": "Read the key from this file instead of the setting above. Useful with sops-managed secrets.",
-      "label": "AnkiWeb sync key file"
     }
   },
   "tooltip": {
-    "completed": "Completed today",
+    "error": "Ranki stats failed",
     "learning": "Learning due now",
-    "new": "New (no deck limits)",
+    "new": "New (from ranki)",
     "reviews": "Reviews due now",
-    "total": "Total today",
-    "waiting": "Waiting for Anki data"
+    "waiting": "Waiting for ranki data"
   }
 }

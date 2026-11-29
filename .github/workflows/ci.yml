@@ -73,7 +73,6 @@ jobs:
             banki/lib/bridge.luau \
             banki/translations/en.json \
             banki/assets/anki.svg \
-            banki/sync.py \
             banki/LICENSE
 
       - name: Check the helper is static

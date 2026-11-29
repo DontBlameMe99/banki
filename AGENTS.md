@@ -9,12 +9,10 @@ CI treats every change to a source or workflow file as a code change and fails t
 Noctalia plugin written in Rust with
 [noctalia-rs](https://github.com/lumi673/noctalia-rs). The crate at the
 repository root builds the `banki-helper` binary: `src/main.rs` wires the
-plugin and its events, `src/render.rs` builds the bar ops, `src/sync.rs` runs
-the AnkiWeb sync, `src/cli.rs` holds the `sample` and `bench` subcommands, and
-`src/anki.rs` reads the collection. `noctalia.toml` is the source of truth for
+plugin and its events, `src/ranki.rs` runs and parses `ranki stats`, and
+`src/render.rs` builds the bar ops. `noctalia.toml` is the source of truth for
 metadata, settings, and the widget entry. `banki/` is the generated plugin
-directory and is committed, including the static helper binary. `sync.py` is
-the only Python code: AnkiWeb sync and sync-key extraction.
+directory and is committed, including the static helper binary.
 
 Do not edit generated files in `banki/` by hand. Run:
 
@@ -60,8 +58,7 @@ ships the generated bridge and typed ops used by `src/main.rs`.
 ## Python
 
 PyYAML is not installed. Read `catalog.toml` and `banki/plugin.toml` with
-`tomllib`. Do not parse YAML with Python. Do not move the count path back into
-Python: Anki's package is needed only for sync.
+`tomllib`. Do not parse YAML with Python. Banki has no runtime Python code.
 
 ## Dependency updates
 
