@@ -20,6 +20,10 @@ local function sample(force)
       sample(true)
     end
   end
+  if not noctalia.commandExists("ranki") then
+    done({ error = "ranki is not installed or not on PATH" })
+    return
+  end
   local started = noctalia.runAsync({ "ranki", "stats" }, function(result)
     done({
       stdout = result.stdout,
@@ -30,20 +34,40 @@ local function sample(force)
     })
   end, 60000)
   if not started then
-    local message = "could not run ranki stats"
-    if not noctalia.commandExists("ranki") then
-      message = "ranki is not installed or not on PATH"
-    end
-    done({ error = message })
+    done({ error = "could not run ranki stats" })
   end
 end
+local function watchShellSettings()
+  for _, path in ipairs({
+    "shell.time_format",
+    "shell.date_format",
+    "shell.offline_mode",
+    "shell.corner_radius_scale",
+    "shell.show_close_buttons",
+    "bar",
+    "bar.order",
+    "widget",
+    "desktop_widgets",
+    "theme.source",
+    "theme.builtin",
+    "theme.community_palette",
+    "theme.custom_palette",
+    "theme.wallpaper_scheme",
+    "theme.pure_black_dark",
+  }) do
+    noctalia.getSetting(path)
+  end
+end
+watchShellSettings()
 local function refreshInterval()
   local seconds = tonumber(noctalia.getConfig("refresh_seconds")) or 600
   noctalia.setUpdateInterval(math.max(seconds, 5) * 1000)
 end
 refreshInterval()
 
-function onRightClick() sample(true) end
+function onRightClick()
+  noctalia.runAsync({ "noctalia", "msg", "plugin", "dontblameme/banki:banki", "all", "refresh" })
+end
 function onIpc(event, payload)
   if event == "refresh" then
     sample(true)

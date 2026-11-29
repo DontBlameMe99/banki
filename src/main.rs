@@ -58,17 +58,12 @@ fn plugin_with_translations() -> Plugin {
     reason = "the generated handler type returns Result"
 )]
 fn dispatch(ctx: &Context) -> Result<Vec<Op>> {
-    Ok(dispatch_with(ctx, &ranki::CommandRunner))
-}
-
-fn dispatch_with(ctx: &Context, runner: &impl ranki::Runner) -> Vec<Op> {
     match ctx.event.as_str() {
-        "render" | "update" | "refresh" | "resume" => refresh(ctx, runner),
-        "ipc" if ctx.payload_str("event").as_deref() == Some("refresh") => {
-            refresh(ctx, runner)
+        "render" | "config_changed" => Ok(render_cached(ctx)),
+        "ipc" if ctx.payload_str("event").as_deref() == Some("sample") => {
+            Ok(sampled(ctx))
         }
-        "config_changed" => render_cached(ctx),
-        _ => Vec::new(),
+        _ => Ok(Vec::new()),
     }
 }
 
@@ -80,11 +75,11 @@ fn sampled(ctx: &Context) -> Vec<Op> {
     match result {
         Ok(stats) => {
             let current = state::store(stats);
-            render::ops(ctx, state::view(Some(&current)), started)
+            render::ops(ctx, state::view(Some(&current)))
         }
         Err(error) => {
             let current = state::record_error(error.to_string());
-            render::ops(ctx, state::view(Some(&current)), started)
+            render::ops(ctx, state::view(Some(&current)))
         }
     }
 }
@@ -121,60 +116,68 @@ fn parse_sample(ctx: &Context) -> ranki::Result<ranki::Stats> {
 }
 
 fn render_cached(ctx: &Context) -> Vec<Op> {
-    let state = state::cached();
-    render::ops(ctx, state::view(state.as_ref()), Instant::now())
+    let cached = state::cached();
+    render::ops(ctx, state::view(cached.as_ref()))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-    use std::rc::Rc;
     use std::sync::Mutex;
 
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::*;
-    use crate::test_support::{FakeRunner, context, render_tree, tooltip_text};
+    use crate::test_support::{context, render_tree, tooltip_text};
 
     static TEST_SERIAL: Mutex<()> = Mutex::new(());
 
-    #[derive(Clone)]
-    struct CountingRunner {
-        inner: FakeRunner,
-        calls: Rc<Cell<usize>>,
+    fn sample_context(payload: Value) -> Context {
+        let mut ctx =
+            context(json!({}), json!({ "bar": { "vertical": false } }));
+        ctx.event = "ipc".to_owned();
+        ctx.payload = payload;
+        ctx
     }
 
-    impl ranki::Runner for CountingRunner {
-        fn stats(&self) -> ranki::Result<String> {
-            self.calls.set(self.calls.get().saturating_add(1));
-            ranki::Runner::stats(&self.inner)
-        }
+    fn sample(stdout: &str) -> Vec<Op> {
+        sampled(&sample_context(json!({
+            "event": "sample",
+            "stdout": stdout,
+            "stderr": "",
+            "exit_code": 0,
+            "timed_out": false,
+            "stdout_truncated": false,
+        })))
+    }
+
+    fn sample_payload(payload: Value) -> Vec<Op> {
+        sampled(&sample_context(payload))
+    }
+
+    fn sample_error(message: &str) -> Vec<Op> {
+        sample_payload(json!({ "event": "sample", "error": message }))
+    }
+
+    fn number(ops: &[Op]) -> Option<String> {
+        render_tree(ops)["children"][1]["props"]["text"]
+            .as_str()
+            .map(str::to_owned)
     }
 
     #[test]
-    fn test_failed_refresh_keeps_last_count_and_reports_error() {
+    fn test_failed_sample_keeps_last_count_and_reports_error() {
         let _serial = lock(&TEST_SERIAL);
         state::reset();
-        let ctx = context(json!({}), json!({ "bar": { "vertical": false } }));
-        let good = FakeRunner::output("new=4 learning=2 review=3 total=99");
 
-        let first = refresh(&ctx, &good);
+        let first = sample("new=4 learning=2 review=3 total=99");
+        assert_eq!(number(&first).as_deref(), Some("5"));
 
-        assert_eq!(
-            render_tree(&first)["children"][1]["props"]["text"].as_str(),
-            Some("5")
-        );
-
-        let broken = FakeRunner::error("ranki stats failed: bad output");
-        let second = refresh(&ctx, &broken);
-
-        assert_eq!(
-            render_tree(&second)["children"][1]["props"]["text"].as_str(),
-            Some("5")
-        );
+        let second = sample_error("ranki stats failed: bad output");
+        assert_eq!(number(&second).as_deref(), Some("5"));
         assert!(
             tooltip_text(&second).contains("ranki stats failed: bad output")
         );
+
         state::reset();
     }
 
@@ -182,48 +185,43 @@ mod tests {
     fn test_missing_ranki_shows_error_before_first_count() {
         let _serial = lock(&TEST_SERIAL);
         state::reset();
-        let ctx = context(json!({}), json!({ "bar": { "vertical": false } }));
-        let missing =
-            FakeRunner::error("ranki is not installed or not on PATH");
 
-        let ops = refresh(&ctx, &missing);
-
-        assert_eq!(
-            render_tree(&ops)["children"][1]["props"]["text"].as_str(),
-            Some("...")
-        );
+        let missing = sample_error("ranki is not installed or not on PATH");
+        assert_eq!(number(&missing).as_deref(), Some("..."));
         assert!(
             tooltip_text(&missing)
                 .contains("ranki is not installed or not on PATH")
         );
 
         let ctx = context(json!({}), json!({ "bar": { "vertical": false } }));
-        let cached_ops = render_cached(&ctx);
+        let cached = render_cached(&ctx);
         assert!(
-            tooltip_text(&cached_ops)
+            tooltip_text(&cached)
                 .contains("ranki is not installed or not on PATH")
         );
+
         state::reset();
     }
 
     #[test]
-    fn test_successful_refresh_clears_previous_error() {
+    fn test_successful_sample_clears_previous_error() {
         let _serial = lock(&TEST_SERIAL);
         state::reset();
-        let ctx = context(json!({}), json!({ "bar": { "vertical": false } }));
-        let broken = FakeRunner::error("ranki stats failed");
-        refresh(&ctx, &broken);
-        let good = FakeRunner::output("new=1 learning=2 review=3 total=9");
+
+        sample_error("ranki stats failed");
+        let good = sample("new=1 learning=2 review=3 total=9");
 
         assert!(!tooltip_text(&good).contains("Ranki stats failed"));
-        assert_eq!(rendered_number(&good).as_deref(), Some("5"));
-        reset();
+        assert_eq!(number(&good).as_deref(), Some("5"));
+
+        state::reset();
     }
 
     #[test]
     fn test_cached_render_keeps_count_without_timer_write() {
         let _serial = lock(&TEST_SERIAL);
-        reset();
+        state::reset();
+
         sample("new=1 learning=2 review=3 total=9");
         let mut ctx =
             context(json!({}), json!({ "bar": { "vertical": false } }));
@@ -232,45 +230,65 @@ mod tests {
 
         let ops = dispatch(&ctx).expect("dispatch");
 
-        assert!(!tooltip_text(&ops).contains("Ranki stats failed"));
-        assert_eq!(
-            render_tree(&ops)["children"][1]["props"]["text"].as_str(),
-            Some("5")
-        );
+        assert_eq!(number(&ops).as_deref(), Some("5"));
+        assert!(!ops.iter().any(|op| matches!(op, Op::SetInterval { .. })));
+
         state::reset();
     }
 
     #[test]
-    fn test_dispatch_events_call_runner_only_for_refreshes() {
+    fn test_sample_payload_flags_and_bytes_are_honored() {
         let _serial = lock(&TEST_SERIAL);
         state::reset();
 
-        let cases = [
-            ("render", json!({}), 1),
-            ("update", json!({}), 1),
-            ("refresh", json!({}), 1),
-            ("resume", json!({}), 1),
-            ("ipc", json!({ "event": "refresh" }), 1),
-            ("config_changed", json!({}), 0),
-            ("ipc", json!({ "event": "other" }), 0),
-            ("click", json!({}), 0),
-        ];
+        let marker = sample_payload(json!({
+            "event": "sample",
+            "stdout": { "__noctalia_rs_bytes": "ff" },
+            "stderr": "",
+            "exit_code": 0,
+            "timed_out": false,
+            "stdout_truncated": false,
+        }));
+        assert_eq!(number(&marker).as_deref(), Some("..."));
+        assert!(
+            tooltip_text(&marker).contains("ranki stats printed invalid UTF-8")
+        );
 
-        for (event, payload, expected) in cases {
-            let calls = Rc::new(Cell::new(0));
-            let runner = CountingRunner {
-                inner: FakeRunner::output("new=1 learning=1 review=1 total=3"),
-                calls: Rc::clone(&calls),
-            };
-            let mut ctx =
-                context(json!({}), json!({ "bar": { "vertical": false } }));
-            ctx.event = event.to_owned();
-            ctx.payload = payload;
+        let timeout = sample_payload(json!({
+            "event": "sample",
+            "stdout": "",
+            "stderr": "",
+            "exit_code": -1,
+            "timed_out": true,
+            "stdout_truncated": false,
+        }));
+        assert!(tooltip_text(&timeout).contains("ranki stats timed out"));
 
-            let _ = dispatch_with(&ctx, &runner);
+        let truncated = sample_payload(json!({
+            "event": "sample",
+            "stdout": "new=1",
+            "stderr": "",
+            "exit_code": 0,
+            "timed_out": false,
+            "stdout_truncated": true,
+        }));
+        assert!(
+            tooltip_text(&truncated)
+                .contains("ranki stats output was truncated")
+        );
 
-            assert_eq!(calls.get(), expected, "{event}");
-        }
+        let missing = sample_payload(json!({
+            "event": "sample",
+            "stdout": "",
+            "stderr": "",
+            "exit_code": 127,
+            "timed_out": false,
+            "stdout_truncated": false,
+        }));
+        assert!(
+            tooltip_text(&missing)
+                .contains("ranki is not installed or not on PATH")
+        );
 
         state::reset();
     }

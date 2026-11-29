@@ -3,11 +3,14 @@
 
 import re
 import subprocess
+import tomllib
 import sys
 from pathlib import Path
 
 HELPER = sys.argv[1] if len(sys.argv) > 1 else "target/release/banki-helper"
 ROOT = Path(__file__).resolve().parents[2]
+manifest = tomllib.loads((ROOT / "banki/plugin.toml").read_text())
+entry_id = f"{manifest['id']}:{manifest['widget'][0]['id']}"
 
 subprocess.run(
     [str(ROOT / HELPER), "emit", "banki", "banki-helper"],
@@ -51,6 +54,10 @@ interval = (
     "      sample(true)\n"
     "    end\n"
     "  end\n"
+    "  if not noctalia.commandExists(\"ranki\") then\n"
+    "    done({ error = \"ranki is not installed or not on PATH\" })\n"
+    "    return\n"
+    "  end\n"
     "  local started = noctalia.runAsync({ \"ranki\", \"stats\" }, function(result)\n"
     "    done({\n"
     "      stdout = result.stdout,\n"
@@ -61,13 +68,31 @@ interval = (
     "    })\n"
     "  end, 60000)\n"
     "  if not started then\n"
-    "    local message = \"could not run ranki stats\"\n"
-    "    if not noctalia.commandExists(\"ranki\") then\n"
-    "      message = \"ranki is not installed or not on PATH\"\n"
-    "    end\n"
-    "    done({ error = message })\n"
+    "    done({ error = \"could not run ranki stats\" })\n"
     "  end\n"
     "end\n"
+    "local function watchShellSettings()\n"
+    "  for _, path in ipairs({\n"
+    '    "shell.time_format",\n'
+    '    "shell.date_format",\n'
+    '    "shell.offline_mode",\n'
+    '    "shell.corner_radius_scale",\n'
+    '    "shell.show_close_buttons",\n'
+    '    "bar",\n'
+    '    "bar.order",\n'
+    '    "widget",\n'
+    '    "desktop_widgets",\n'
+    '    "theme.source",\n'
+    '    "theme.builtin",\n'
+    '    "theme.community_palette",\n'
+    '    "theme.custom_palette",\n'
+    '    "theme.wallpaper_scheme",\n'
+    '    "theme.pure_black_dark",\n'
+    "  }) do\n"
+    "    noctalia.getSetting(path)\n"
+    "  end\n"
+    "end\n"
+    "watchShellSettings()\n"
     "local function refreshInterval()\n"
     '  local seconds = tonumber(noctalia.getConfig("refresh_seconds")) or 600\n'
     "  noctalia.setUpdateInterval(math.max(seconds, 5) * 1000)\n"
@@ -119,9 +144,14 @@ text = text.replace(
 )
 
 right = 'function onRightClick() bridge.call("right_click") end'
+direct = (
+    "function onRightClick()\n"
+    f'  noctalia.runAsync({{ "noctalia", "msg", "plugin", "{entry_id}", "all", "refresh" }})\n'
+    "end"
+)
 if right not in text:
     raise SystemExit("emit.py: generated entry no longer has onRightClick")
-text = text.replace(right, "function onRightClick() sample(true) end", 1)
+text = text.replace(right, direct, 1)
 
 unused_events = (
     "click", "middle_click", "double_click",
