@@ -3,36 +3,10 @@ use std::fs;
 use std::process;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::ranki::{Error, Result, Runner};
 use noctalia_rs::{Context, Op, Parts};
 use serde_json::{Map, Value, json};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
-
-#[derive(Clone)]
-pub struct FakeRunner {
-    stdout: Result<String>,
-}
-
-impl FakeRunner {
-    pub fn output(text: impl Into<String>) -> Self {
-        Self {
-            stdout: Ok(text.into()),
-        }
-    }
-
-    pub fn error(message: impl Into<String>) -> Self {
-        Self {
-            stdout: Err(Error::new(message)),
-        }
-    }
-}
-
-impl Runner for FakeRunner {
-    fn stats(&self) -> Result<String> {
-        self.stdout.clone()
-    }
-}
 
 pub fn render_tree(ops: &[Op]) -> Value {
     for op in ops {

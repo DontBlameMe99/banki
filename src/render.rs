@@ -1,7 +1,6 @@
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
-use std::time::Instant;
 
 use noctalia_rs::ui::UiNode;
 use noctalia_rs::{Context, Op, ui};
@@ -19,10 +18,6 @@ const CHECK_GLYPH: &str = "check";
 const CHECK_SIZE: i32 = 14;
 const IMAGE_SIZE: i32 = 16;
 const CONTAINER_GAP: i32 = 6;
-const MS_PER_SECOND: u64 = 1000;
-const DEFAULT_REFRESH_SECONDS: i64 = 600;
-const MIN_REFRESH_SECONDS: i64 = 5;
-const MIN_INTERVAL_MS: u64 = 1000;
 
 static LAST_ICON: Mutex<Option<(String, String)>> = Mutex::new(None);
 
@@ -40,15 +35,11 @@ impl<'a> View<'a> {
 
 /// Bar ops for one refresh. An error keeps the last known count visible until
 /// the next successful sample.
-pub fn ops(ctx: &Context, view: View<'_>, started: Instant) -> Vec<Op> {
+pub fn ops(ctx: &Context, view: View<'_>) -> Vec<Op> {
     let settings = Settings::read(ctx);
     let colors = Colors::read(ctx, &settings);
     let render = Render::new(ctx, colors, settings);
-    let mut ops = body_ops(&render, view);
-    ops.push(Op::SetInterval {
-        ms: delay_ms(ctx, started),
-    });
-    ops
+    body_ops(&render, view)
 }
 
 #[expect(
@@ -262,26 +253,6 @@ fn image(path: &str) -> UiNode {
     )
 }
 
-/// Milliseconds until the next refresh, never below `MIN_INTERVAL_MS`.
-fn delay_ms(ctx: &Context, started: Instant) -> u64 {
-    let elapsed =
-        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    refresh_period_ms(ctx)
-        .saturating_sub(elapsed)
-        .max(MIN_INTERVAL_MS)
-}
-
-fn refresh_period_ms(ctx: &Context) -> u64 {
-    let seconds = ctx
-        .config_str("refresh_seconds")
-        .and_then(|value| value.parse::<i64>().ok())
-        .unwrap_or(DEFAULT_REFRESH_SECONDS)
-        .max(MIN_REFRESH_SECONDS);
-    u64::try_from(seconds)
-        .unwrap_or_default()
-        .saturating_mul(MS_PER_SECOND)
-}
-
 /// Path of an icon tinted with `accent`, written once per color.
 fn icon_path(ctx: &Context, accent: &str) -> String {
     if accent == ICON_FILL {
@@ -354,11 +325,7 @@ mod tests {
             json!({ "bar": { "vertical": false } }),
         );
 
-        let ops = ops(
-            &ctx,
-            View::new(Some(&Stats::default()), None),
-            Instant::now(),
-        );
+        let ops = ops(&ctx, View::new(Some(&Stats::default()), None));
 
         assert!(matches!(ops[0], Op::BarVisible { visible: false }));
         assert!(matches!(ops[1], Op::BarTooltip { value: Value::Null }));
@@ -377,7 +344,6 @@ mod tests {
                 Some(&Stats::default()),
                 Some("ranki is not installed or not on PATH"),
             ),
-            Instant::now(),
         );
 
         assert!(matches!(ops[0], Op::BarVisible { visible: true }));
@@ -398,11 +364,7 @@ mod tests {
             json!({ "bar": { "vertical": true } }),
         );
 
-        let ops = ops(
-            &ctx,
-            View::new(Some(&Stats::default()), None),
-            Instant::now(),
-        );
+        let ops = ops(&ctx, View::new(Some(&Stats::default()), None));
 
         let tree = render_tree(&ops);
         assert_eq!(tree["kind"], "column");
@@ -421,7 +383,7 @@ mod tests {
             json!({ "bar": { "vertical": false } }),
         );
 
-        let ops = ops(&ctx, View::new(Some(&stats(3)), None), Instant::now());
+        let ops = ops(&ctx, View::new(Some(&stats(3)), None));
 
         let tree = render_tree(&ops);
         assert_eq!(tree["children"].as_array().map(Vec::len), Some(1));
@@ -432,7 +394,7 @@ mod tests {
     fn test_waiting_render_shows_placeholder() {
         let ctx = context(json!({}), json!({ "bar": { "vertical": false } }));
 
-        let ops = ops(&ctx, View::new(None, None), Instant::now());
+        let ops = ops(&ctx, View::new(None, None));
 
         assert!(matches!(ops[0], Op::BarVisible { visible: true }));
         assert_eq!(
@@ -440,7 +402,7 @@ mod tests {
             Some(PLACEHOLDER)
         );
         assert!(tooltip_text(&ops).contains("Waiting for ranki data"));
-        assert!(matches!(ops.last(), Some(Op::SetInterval { .. })));
+        assert!(!ops.iter().any(|op| matches!(op, Op::SetInterval { .. })));
     }
 
     #[test]
@@ -463,7 +425,7 @@ mod tests {
                 "bar": { "vertical": false },
             }),
         );
-        let ops = ops(&ctx, View::new(Some(&stats(3)), None), Instant::now());
+        let ops = ops(&ctx, View::new(Some(&stats(3)), None));
         let tree = render_tree(&ops);
         let expected = ctx.data_dir.join("anki-123456.svg");
 
@@ -500,16 +462,5 @@ mod tests {
         let text = rows.to_string();
         assert!(!text.contains("Completed today"));
         assert!(!text.contains("Total today"));
-    }
-
-    #[test]
-    fn test_refresh_period_clamps_short_values() {
-        let short = context(json!({ "refresh_seconds": "1" }), Value::Null);
-        let invalid = context(json!({ "refresh_seconds": "-10" }), Value::Null);
-        let unset = context(json!({}), Value::Null);
-
-        assert_eq!(refresh_period_ms(&short), 5_000);
-        assert_eq!(refresh_period_ms(&invalid), 5_000);
-        assert_eq!(refresh_period_ms(&unset), 600_000);
     }
 }

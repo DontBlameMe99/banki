@@ -183,33 +183,11 @@ local function invoke(root, path, ...)
   return nil
 end
 local function snapshot()
-  local fixed = {
+  return {}, {
     pluginDir = invoke(noctalia, "pluginDir"),
-    pluginDataDir = invoke(noctalia, "pluginDataDir"),
-    compositor = { name = invoke(noctalia, "compositor.name") },
-    setting = {},
-    bar = {
-      vertical = invoke(barWidget, "isVertical"),
-      output_name = invoke(barWidget, "outputName"),
-    },
-    colors = {},
+    bar = { vertical = invoke(barWidget, "isVertical") },
+    colors = { primary = invoke(noctalia, "getColor", "primary") },
   }
-  for _, path in ipairs(SETTING_PATHS) do
-    fixed.setting[path] = invoke(noctalia, "getSetting", path)
-  end
-  for _, role in ipairs(COLOR_ROLES) do
-    fixed.colors[role] = invoke(noctalia, "getColor", role)
-  end
-  return {
-    now_ms = invoke(noctalia, "nowMs") or 0,
-    dark = invoke(noctalia, "isDarkMode"),
-    outputs = invoke(noctalia, "outputs"),
-    focused_output_name = invoke(noctalia, "focusedOutputName"),
-      calendar = invoke(noctalia, "calendarEvents"),
-    media = invoke(noctalia, "mediaPlayer"),
-    stats = invoke(noctalia, "systemStats"),
-    nightlight = invoke(noctalia, "nightlight.state"),
-  }, fixed
 end
 
 local function sameValue(left, right)

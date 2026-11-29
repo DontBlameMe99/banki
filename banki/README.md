@@ -61,10 +61,10 @@ update interval, so the next due card makes it appear again.
 
 ## Performance
 
-One Rust helper process stays alive per widget instance. The helper runs
-`ranki stats` only when a refresh is due. Noctalia starts it through the
-noctalia-rs bridge, which waits on filesystem events. An idle instance uses
-about 0.00% of one core.
+One Rust helper process stays alive per widget instance. Noctalia runs
+`ranki stats` asynchronously and sends the completed counts to the helper. The
+helper only renders cached state, so pointer events and settings changes do not
+wait on a refresh. An idle instance uses about 0.00% of one core.
 
 ## Icon
 
