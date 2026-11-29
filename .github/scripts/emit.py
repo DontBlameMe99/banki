@@ -111,7 +111,7 @@ waiting = (
 )
 if load not in text:
     raise SystemExit("emit.py: generated entry no longer loads the render")
-text = text.replace(load, waiting, 1)
+text = text.replace(load, waiting + "\nsample()", 1)
 update = 'function update() bridge.call("render", { source = "update" }) end'
 if update not in text:
     raise SystemExit("emit.py: generated entry no longer updates on the timer")

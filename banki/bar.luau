@@ -88,3 +88,4 @@ barWidget.render(waiting({ gap = 6, align = "center", justify = "center" }, {
   ui.label({ text = "..." }),
 }))
 barWidget.setTooltip(noctalia.tr("tooltip.waiting"))
+sample()
