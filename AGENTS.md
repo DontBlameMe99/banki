@@ -19,13 +19,12 @@ Do not edit generated files in `banki/` by hand. Run:
 ```sh
 cargo build --release --target x86_64-unknown-linux-musl
 python3 .github/scripts/emit.py target/x86_64-unknown-linux-musl/release/banki-helper
-cp target/x86_64-unknown-linux-musl/release/banki-helper banki/banki-helper
+mv -f target/x86_64-unknown-linux-musl/release/banki-helper banki/banki-helper
 ```
 
 Keep the prebuilt helper static. `cargo build --target x86_64-unknown-linux-musl`
 needs the musl toolchain and target; CI and the release workflow install them.
-Renaming or replacing a running helper needs an atomic move, not an in-place
-copy.
+The move must be atomic so a running helper is not replaced in place.
 
 ## Checks
 

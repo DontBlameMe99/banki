@@ -31,8 +31,10 @@ See [banki/README.md](banki/README.md) for behavior and settings.
 ```sh
 cargo build --release --target x86_64-unknown-linux-musl
 python3 .github/scripts/emit.py target/x86_64-unknown-linux-musl/release/banki-helper
-cp target/x86_64-unknown-linux-musl/release/banki-helper banki/banki-helper
+mv -f target/x86_64-unknown-linux-musl/release/banki-helper banki/banki-helper
 ```
+
+The move must be atomic so a running helper is not replaced in place.
 
 `banki/banki-helper` is a static x86_64 Linux binary. The plugin manager reads
 `banki/` directly, so no build step runs on install.

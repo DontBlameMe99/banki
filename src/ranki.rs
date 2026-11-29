@@ -43,9 +43,13 @@ impl Runner for CommandRunner {
                 String::from_utf8_lossy(&output.stderr).trim().to_owned();
             return Err(exit_error(output.status, &detail));
         }
-        String::from_utf8(output.stdout)
-            .map_err(|_| Error("ranki stats printed invalid UTF-8".to_owned()))
+        decode_stdout(output.stdout)
     }
+}
+
+fn decode_stdout(bytes: Vec<u8>) -> Result<String> {
+    String::from_utf8(bytes)
+        .map_err(|_| Error("ranki stats printed invalid UTF-8".to_owned()))
 }
 
 fn command_error(error: &io::Error) -> Error {
@@ -91,40 +95,53 @@ pub fn sample(runner: &impl Runner) -> Result<Stats> {
 
 /// Reads `new=N learning=N review=N total=N` from ranki's stdout. Other
 /// fields are ignored; `total` is validated but never reported as a count.
-pub fn parse(stdout: &str) -> Result<Stats> {
-    let mut seen_new = None;
-    let mut seen_learning = None;
-    let mut seen_review = None;
-    let mut seen_total = None;
-    for token in stdout.split_whitespace() {
+#[derive(Default)]
+struct Parsed {
+    new: Option<i64>,
+    learning: Option<i64>,
+    review: Option<i64>,
+    total: Option<i64>,
+}
+
+impl Parsed {
+    fn record(&mut self, token: &str) -> Result<()> {
         if let Some(value) = token.strip_prefix("new=") {
-            seen_new = Some(count("new", value)?);
+            self.new = Some(count("new", value)?);
         } else if let Some(value) = token.strip_prefix("learning=") {
-            seen_learning = Some(count("learning", value)?);
+            self.learning = Some(count("learning", value)?);
         } else if let Some(value) = token.strip_prefix("review=") {
-            seen_review = Some(count("review", value)?);
+            self.review = Some(count("review", value)?);
         } else if let Some(value) = token.strip_prefix("total=") {
-            seen_total = Some(count("total", value)?);
+            self.total = Some(count("total", value)?);
         }
+        Ok(())
     }
-    let (
-        Some(new_count),
-        Some(learning_count),
-        Some(review_count),
-        Some(total_count),
-    ) = (seen_new, seen_learning, seen_review, seen_total)
-    else {
-        return Err(Error(
-            "ranki stats did not report new, learning, review, and total"
-                .to_owned(),
-        ));
-    };
-    let _ = total_count;
-    Ok(Stats {
-        new: new_count,
-        learning: learning_count,
-        review: review_count,
-    })
+
+    fn into_stats(self) -> Result<Stats> {
+        if self.total.is_none() {
+            return Err(incomplete_stats());
+        }
+        Ok(Stats {
+            new: self.new.ok_or_else(incomplete_stats)?,
+            learning: self.learning.ok_or_else(incomplete_stats)?,
+            review: self.review.ok_or_else(incomplete_stats)?,
+        })
+    }
+}
+
+fn incomplete_stats() -> Error {
+    Error(
+        "ranki stats did not report new, learning, review, and total"
+            .to_owned(),
+    )
+}
+
+pub fn parse(stdout: &str) -> Result<Stats> {
+    let mut parsed = Parsed::default();
+    for token in stdout.split_whitespace() {
+        parsed.record(token)?;
+    }
+    parsed.into_stats()
 }
 
 fn count(key: &str, value: &str) -> Result<i64> {
@@ -141,30 +158,7 @@ fn count(key: &str, value: &str) -> Result<i64> {
 mod tests {
     use super::*;
 
-    #[derive(Clone)]
-    struct FakeRunner {
-        stdout: Result<String>,
-    }
-
-    impl FakeRunner {
-        fn output(text: &str) -> Self {
-            Self {
-                stdout: Ok(text.to_owned()),
-            }
-        }
-
-        fn error(message: &str) -> Self {
-            Self {
-                stdout: Err(Error(message.to_owned())),
-            }
-        }
-    }
-
-    impl Runner for FakeRunner {
-        fn stats(&self) -> Result<String> {
-            self.stdout.clone()
-        }
-    }
+    use crate::test_support::FakeRunner;
 
     #[test]
     fn test_parse_valid_stats_ignores_total() {
@@ -211,5 +205,88 @@ mod tests {
         let error = sample(&runner).expect_err("missing ranki");
 
         assert_eq!(error.to_string(), "ranki is not installed or not on PATH");
+    }
+
+    #[test]
+    fn test_duplicate_keys_use_last_value() {
+        let cases = [
+            (
+                "new=1 learning=2 review=3 total=9 new=7",
+                Stats {
+                    new: 7,
+                    learning: 2,
+                    review: 3,
+                },
+            ),
+            (
+                "new=1 learning=8 learning=2 review=3 total=9",
+                Stats {
+                    new: 1,
+                    learning: 2,
+                    review: 3,
+                },
+            ),
+            (
+                "new=1 learning=2 review=4 review=3 total=0 total=9",
+                Stats {
+                    new: 1,
+                    learning: 2,
+                    review: 3,
+                },
+            ),
+        ];
+
+        for (stdout, expected) in cases {
+            assert_eq!(parse(stdout).expect("valid stats"), expected);
+        }
+    }
+
+    #[test]
+    fn test_parse_rejects_nonnumeric_total() {
+        let cases = [
+            (
+                "new=1 learning=2 review=3 total=abc",
+                "invalid total count from ranki: abc",
+            ),
+            (
+                "new=1 learning=2 review=3 total=1x",
+                "invalid total count from ranki: 1x",
+            ),
+        ];
+
+        for (stdout, message) in cases {
+            assert_eq!(
+                parse(stdout).expect_err("invalid total").to_string(),
+                message
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_rejects_empty_stdout() {
+        let cases = ["", "   \n", "extra=4"];
+
+        for stdout in cases {
+            assert_eq!(
+                parse(stdout).expect_err("empty stdout").to_string(),
+                "ranki stats did not report new, learning, review, and total"
+            );
+        }
+    }
+
+    #[test]
+    fn test_decode_stdout_rejects_invalid_utf8() {
+        let cases = [vec![0xff], vec![b'n', b'e', b'w', b'=', 0x80]];
+
+        for bytes in cases {
+            assert_eq!(
+                decode_stdout(bytes).expect_err("invalid UTF-8").to_string(),
+                "ranki stats printed invalid UTF-8"
+            );
+        }
+        assert_eq!(
+            decode_stdout(b"new=1".to_vec()).expect("valid UTF-8"),
+            "new=1"
+        );
     }
 }

@@ -1,5 +1,6 @@
 mod ranki;
 mod render;
+mod state;
 #[cfg(test)]
 mod test_support;
 
@@ -38,15 +39,6 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("tooltip.waiting", "Waiting for ranki data"),
 ];
 
-/// Last successful stats, if any, and the latest error.
-static DATA: Mutex<Option<State>> = Mutex::new(None);
-
-#[derive(Clone)]
-struct State {
-    stats: Option<ranki::Stats>,
-    error: Option<String>,
-}
-
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -66,14 +58,17 @@ fn plugin_with_translations() -> Plugin {
     reason = "the generated handler type returns Result"
 )]
 fn dispatch(ctx: &Context) -> Result<Vec<Op>> {
-    let runner = ranki::CommandRunner;
+    Ok(dispatch_with(ctx, &ranki::CommandRunner))
+}
+
+fn dispatch_with(ctx: &Context, runner: &impl ranki::Runner) -> Vec<Op> {
     match ctx.event.as_str() {
-        "render" | "update" | "refresh" | "resume" => Ok(refresh(ctx, &runner)),
+        "render" | "update" | "refresh" | "resume" => refresh(ctx, runner),
         "ipc" if ctx.payload_str("event").as_deref() == Some("refresh") => {
-            Ok(refresh(ctx, &runner))
+            refresh(ctx, runner)
         }
-        "config_changed" => Ok(render_cached(ctx)),
-        _ => Ok(Vec::new()),
+        "config_changed" => render_cached(ctx),
+        _ => Vec::new(),
     }
 }
 
@@ -81,139 +76,88 @@ fn refresh(ctx: &Context, runner: &impl ranki::Runner) -> Vec<Op> {
     let started = Instant::now();
     match ranki::sample(runner) {
         Ok(stats) => {
-            store(State {
-                stats: Some(stats.clone()),
-                error: None,
-            });
-            render::ops(ctx, render::View::new(Some(&stats), None), started)
+            let current = state::store(stats);
+            render::ops(ctx, state::view(Some(&current)), started)
         }
         Err(error) => {
-            let message = error.to_string();
-            let mut guard = lock(&DATA);
-            let entry = guard.get_or_insert_with(|| State {
-                stats: None,
-                error: None,
-            });
-            entry.error = Some(message.clone());
-            render::ops(
-                ctx,
-                render::View::new(entry.stats.as_ref(), Some(&message)),
-                started,
-            )
+            let current = state::record_error(error.to_string());
+            render::ops(ctx, state::view(Some(&current)), started)
         }
     }
 }
 
 fn render_cached(ctx: &Context) -> Vec<Op> {
-    let state = cached();
-    render::ops(
-        ctx,
-        render::View::new(
-            state.as_ref().and_then(|entry| entry.stats.as_ref()),
-            state.as_ref().and_then(|entry| entry.error.as_deref()),
-        ),
-        Instant::now(),
-    )
-}
-
-fn cached() -> Option<State> {
-    lock(&DATA).clone()
-}
-
-fn store(state: State) {
-    *lock(&DATA) = Some(state);
+    let state = state::cached();
+    render::ops(ctx, state::view(state.as_ref()), Instant::now())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
     use std::sync::Mutex;
 
     use serde_json::json;
 
     use super::*;
-    use crate::test_support::context;
+    use crate::test_support::{FakeRunner, context, render_tree, tooltip_text};
 
     static TEST_SERIAL: Mutex<()> = Mutex::new(());
 
     #[derive(Clone)]
-    struct FakeRunner {
-        stdout: ranki::Result<String>,
+    struct CountingRunner {
+        inner: FakeRunner,
+        calls: Rc<Cell<usize>>,
     }
 
-    impl ranki::Runner for FakeRunner {
+    impl ranki::Runner for CountingRunner {
         fn stats(&self) -> ranki::Result<String> {
-            self.stdout.clone()
+            self.calls.set(self.calls.get().saturating_add(1));
+            ranki::Runner::stats(&self.inner)
         }
-    }
-
-    fn reset() {
-        *lock(&DATA) = None;
-    }
-
-    fn rendered_number(ops: &[Op]) -> Option<String> {
-        let render =
-            ops.iter().find(|op| matches!(op, Op::BarRender { .. }))?;
-        let Op::BarRender { tree } = render else {
-            return None;
-        };
-        let value = serde_json::to_value(tree).ok()?;
-        let label = value["children"]
-            .as_array()?
-            .iter()
-            .find(|child| child["kind"] == "label")?;
-        label["props"]["text"].as_str().map(str::to_owned)
-    }
-
-    fn tooltip_text(ops: &[Op]) -> String {
-        let tooltip = ops
-            .iter()
-            .find(|op| matches!(op, Op::BarTooltip { .. }))
-            .expect("tooltip op");
-        let Op::BarTooltip { value } = tooltip else {
-            panic!("tooltip op");
-        };
-        value.to_string()
     }
 
     #[test]
     fn test_failed_refresh_keeps_last_count_and_reports_error() {
         let _serial = lock(&TEST_SERIAL);
-        reset();
+        state::reset();
         let ctx = context(json!({}), json!({ "bar": { "vertical": false } }));
-        let good = FakeRunner {
-            stdout: Ok("new=4 learning=2 review=3 total=99".to_owned()),
-        };
+        let good = FakeRunner::output("new=4 learning=2 review=3 total=99");
 
         let first = refresh(&ctx, &good);
 
-        assert_eq!(rendered_number(&first).as_deref(), Some("5"));
+        assert_eq!(
+            render_tree(&first)["children"][1]["props"]["text"].as_str(),
+            Some("5")
+        );
 
-        let broken = FakeRunner {
-            stdout: Err(ranki::Error::new("ranki stats failed: bad output")),
-        };
+        let broken = FakeRunner::error("ranki stats failed: bad output");
         let second = refresh(&ctx, &broken);
 
-        assert_eq!(rendered_number(&second).as_deref(), Some("5"));
+        assert_eq!(
+            render_tree(&second)["children"][1]["props"]["text"].as_str(),
+            Some("5")
+        );
         assert!(
             tooltip_text(&second).contains("ranki stats failed: bad output")
         );
-        reset();
+        state::reset();
     }
 
     #[test]
     fn test_missing_ranki_shows_error_before_first_count() {
         let _serial = lock(&TEST_SERIAL);
-        reset();
+        state::reset();
         let ctx = context(json!({}), json!({ "bar": { "vertical": false } }));
-        let missing = FakeRunner {
-            stdout: Err(ranki::Error::new(
-                "ranki is not installed or not on PATH",
-            )),
-        };
+        let missing =
+            FakeRunner::error("ranki is not installed or not on PATH");
 
         let ops = refresh(&ctx, &missing);
 
-        assert_eq!(rendered_number(&ops).as_deref(), Some("..."));
+        assert_eq!(
+            render_tree(&ops)["children"][1]["props"]["text"].as_str(),
+            Some("...")
+        );
         assert!(
             tooltip_text(&ops)
                 .contains("ranki is not installed or not on PATH")
@@ -224,26 +168,60 @@ mod tests {
             tooltip_text(&cached_ops)
                 .contains("ranki is not installed or not on PATH")
         );
-        reset();
+        state::reset();
     }
 
     #[test]
     fn test_successful_refresh_clears_previous_error() {
         let _serial = lock(&TEST_SERIAL);
-        reset();
+        state::reset();
         let ctx = context(json!({}), json!({ "bar": { "vertical": false } }));
-        let broken = FakeRunner {
-            stdout: Err(ranki::Error::new("ranki stats failed")),
-        };
+        let broken = FakeRunner::error("ranki stats failed");
         refresh(&ctx, &broken);
-        let good = FakeRunner {
-            stdout: Ok("new=1 learning=2 review=3 total=9".to_owned()),
-        };
+        let good = FakeRunner::output("new=1 learning=2 review=3 total=9");
 
         let ops = refresh(&ctx, &good);
 
         assert!(!tooltip_text(&ops).contains("Ranki stats failed"));
-        assert_eq!(rendered_number(&ops).as_deref(), Some("5"));
-        reset();
+        assert_eq!(
+            render_tree(&ops)["children"][1]["props"]["text"].as_str(),
+            Some("5")
+        );
+        state::reset();
+    }
+
+    #[test]
+    fn test_dispatch_events_call_runner_only_for_refreshes() {
+        let _serial = lock(&TEST_SERIAL);
+        state::reset();
+
+        let cases = [
+            ("render", json!({}), 1),
+            ("update", json!({}), 1),
+            ("refresh", json!({}), 1),
+            ("resume", json!({}), 1),
+            ("ipc", json!({ "event": "refresh" }), 1),
+            ("config_changed", json!({}), 0),
+            ("ipc", json!({ "event": "other" }), 0),
+            ("click", json!({}), 0),
+        ];
+
+        for (event, payload, expected) in cases {
+            let calls = Rc::new(Cell::new(0));
+            let runner = CountingRunner {
+                inner: FakeRunner::output("new=1 learning=1 review=1 total=3"),
+                calls: Rc::clone(&calls),
+            };
+            let mut ctx =
+                context(json!({}), json!({ "bar": { "vertical": false } }));
+            ctx.event = event.to_owned();
+            ctx.payload = payload;
+
+            let _ = dispatch_with(&ctx, &runner);
+
+            assert_eq!(calls.get(), expected, "{event}");
+        }
+
+        state::reset();
     }
 }
