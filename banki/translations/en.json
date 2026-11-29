@@ -21,7 +21,7 @@
   "tooltip": {
     "error": "Ranki stats failed",
     "learning": "Learning due now",
-    "new": "New (from ranki)",
+    "new": "New due now",
     "reviews": "Reviews due now",
     "waiting": "Waiting for ranki data"
   }

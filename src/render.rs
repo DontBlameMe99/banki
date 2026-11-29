@@ -465,7 +465,7 @@ mod tests {
 
         assert_eq!(rows.as_array().map(Vec::len), Some(3));
         assert_eq!(rows[0]["key"], "Reviews due now");
-        assert_eq!(rows[2]["key"], "New (from ranki)");
+        assert_eq!(rows[2]["key"], "New due now");
         assert_eq!(rows[2]["value"], "3");
         let text = rows.to_string();
         assert!(!text.contains("Completed today"));

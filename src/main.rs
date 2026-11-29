@@ -29,7 +29,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ),
     ("tooltip.reviews", "Reviews due now"),
     ("tooltip.learning", "Learning due now"),
-    ("tooltip.new", "New (from ranki)"),
+    ("tooltip.new", "New due now"),
     ("tooltip.error", "Ranki stats failed"),
     ("tooltip.waiting", "Waiting for ranki data"),
 ];
