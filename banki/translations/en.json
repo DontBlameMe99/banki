@@ -13,10 +13,6 @@
     "hide_text": {
       "label": "Hide number"
     },
-    "include_new": {
-      "description": "Adds the new count reported by ranki to the badge.",
-      "label": "Include new cards"
-    },
     "refresh_seconds": {
       "description": "Seconds between ranki checks, 600 by default. Cards due later appear at the next refresh.",
       "label": "Refresh interval"

@@ -2,7 +2,7 @@
 --!nolint FunctionUnused
 
 local bridge = require("./lib/bridge.luau")
-bridge.setup("banki", { "refresh_seconds", "include_new", "hide_icon", "hide_text", "hide_on_complete", "follow_accent" })
+bridge.setup("banki", { "refresh_seconds", "hide_icon", "hide_text", "hide_on_complete", "follow_accent" })
 local sampling = false
 local refreshQueued = false
 local function sample(force)

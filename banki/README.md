@@ -33,12 +33,11 @@ Add the `dontblameme/banki:banki` widget to a bar. Each refresh runs
 new=7 learning=2 review=3 total=500
 ```
 
-The badge shows `learning + review`. With Include new cards enabled, it adds
-`new`. The `total` field is the number of all cards and is never shown as a
-today total. Completed today is not tracked.
+The badge shows `new + learning + review`. The `total` field is the number of all
+cards and is never shown as a today total. Completed today is not tracked.
 
 Left click opens ranki. Right click refreshes now. The tooltip lists reviews,
-learning, and new cards when enabled.
+learning, and new cards.
 
 If `ranki` is missing or `ranki stats` fails, the last known count stays on the
 bar and the tooltip says `Ranki stats failed` with the reason. Before the first
@@ -49,7 +48,6 @@ successful read, the badge shows `...`.
 | Setting | Default | Behavior |
 | --- | --- | --- |
 | Refresh interval | 600 seconds | Seconds between `ranki stats` checks. The minimum is 5 seconds. |
-| Include new cards | off | Adds ranki's new count to the badge and tooltip. |
 | Hide icon | off | Hides the icon. |
 | Hide number | off | Hides the count. |
 | Hide on complete | off | Hides the widget when the count is zero. A ranki error keeps it visible. |

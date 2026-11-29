@@ -3,8 +3,7 @@
 ![Banki](banki/thumbnail.webp)
 
 A Noctalia bar widget that reads due cards from the local `ranki` CLI. Banki
-runs `ranki stats` on each refresh and shows learning plus review cards. With
-Include new cards enabled, it adds ranki's new count.
+runs `ranki stats` on each refresh and shows new, learning, and review cards.
 
 `ranki` must be installed and on `PATH`. Find it at [dontblameme99/ranki](https://github.com/dontblameme99/ranki). Banki does not read an Anki collection
 or contact AnkiWeb. Ranki's own configuration controls whether it syncs; Banki

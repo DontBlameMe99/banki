@@ -30,15 +30,12 @@ pub struct Stats {
 }
 
 impl Stats {
-    /// Cards learnable now. The `total` from ranki is all cards, not a daily
-    /// total, so it is deliberately absent here.
-    pub const fn due(&self, include_new: bool) -> i64 {
-        let learning = self.learning.saturating_add(self.review);
-        if include_new {
-            learning.saturating_add(self.new)
-        } else {
-            learning
-        }
+    /// Cards learnable now: new, learning, and review from ranki. The `total`
+    /// from ranki is all cards, not a daily total, so it is deliberately absent.
+    pub const fn due(&self) -> i64 {
+        self.new
+            .saturating_add(self.learning)
+            .saturating_add(self.review)
     }
 }
 
@@ -164,8 +161,7 @@ mod tests {
         assert_eq!(stats.new, 7);
         assert_eq!(stats.learning, 2);
         assert_eq!(stats.review, 3);
-        assert_eq!(stats.due(false), 5);
-        assert_eq!(stats.due(true), 12);
+        assert_eq!(stats.due(), 12);
     }
 
     #[test]
@@ -176,13 +172,12 @@ mod tests {
     }
 
     #[test]
-    fn test_include_new_adds_new_to_due() {
+    fn test_due_includes_new() {
         let stats =
             parse_sample(successful("new=4 learning=1 review=2 total=99"))
                 .expect("stats");
 
-        assert_eq!(stats.due(false), 3);
-        assert_eq!(stats.due(true), 7);
+        assert_eq!(stats.due(), 7);
     }
 
     #[test]

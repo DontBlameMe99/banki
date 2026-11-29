@@ -47,7 +47,6 @@ pub fn ops(ctx: &Context, view: View<'_>) -> Vec<Op> {
     reason = "the fields mirror the plugin settings read on each refresh"
 )]
 struct Settings {
-    include_new: bool,
     hide_icon: bool,
     hide_text: bool,
     hide_on_complete: bool,
@@ -57,7 +56,6 @@ struct Settings {
 impl Settings {
     fn read(ctx: &Context) -> Self {
         Self {
-            include_new: ctx.config_bool("include_new", false),
             hide_icon: ctx.config_bool("hide_icon", false),
             hide_text: ctx.config_bool("hide_text", false),
             hide_on_complete: ctx.config_bool("hide_on_complete", false),
@@ -107,7 +105,7 @@ impl<'a> Render<'a> {
         }
         if !self.settings.hide_text {
             children.push(ui::label(json!({
-                "text": stats.due(self.settings.include_new).to_string(),
+                "text": stats.due().to_string(),
                 "color": self.colors.label,
             })));
         }
@@ -152,7 +150,7 @@ impl<'a> Render<'a> {
             rows.push(("tooltip.reviews", stats.review.to_string()));
             rows.push(("tooltip.learning", stats.learning.to_string()));
         }
-        if let Some(stats) = maybe_stats.filter(|_| self.settings.include_new) {
+        if let Some(stats) = maybe_stats {
             rows.push(("tooltip.new", stats.new.to_string()));
         }
         if let Some(error) = problem {
@@ -204,17 +202,16 @@ impl Colors {
 }
 
 fn body_ops(render: &Render<'_>, view: View<'_>) -> Vec<Op> {
-    let settings = &render.settings;
     match view.stats {
         None => render.waiting(view.error),
         Some(current)
             if view.error.is_none()
-                && current.due(settings.include_new) == 0
-                && settings.hide_on_complete =>
+                && current.due() == 0
+                && render.settings.hide_on_complete =>
         {
             hidden()
         }
-        Some(current) if current.due(settings.include_new) == 0 => {
+        Some(current) if current.due() == 0 => {
             render.complete(current, view.error)
         }
         Some(current) => render.counts(Counts {
@@ -445,17 +442,28 @@ mod tests {
     }
 
     #[test]
-    fn test_tooltip_lists_new_only_when_included() {
-        let included_ctx = context(json!({ "include_new": true }), Value::Null);
-        let excluded_ctx = context(json!({}), Value::Null);
-        let included = render(&included_ctx);
-        let excluded = render(&excluded_ctx);
+    fn test_new_cards_are_counted_even_with_legacy_setting_off() {
+        let ctx = context(
+            json!({ "include_new": false }),
+            json!({ "bar": { "vertical": false } }),
+        );
+        let current = Stats {
+            new: 1,
+            learning: 0,
+            review: 10,
+        };
 
-        let rows = included.tooltip(Some(&stats(3)), None);
-        let fewer = excluded.tooltip(Some(&stats(3)), None);
+        let ops = ops(&ctx, View::new(Some(&current), None));
+
+        assert_eq!(render_tree(&ops)["children"][1]["props"]["text"], "11");
+    }
+
+    #[test]
+    fn test_tooltip_lists_new() {
+        let ctx = context(json!({}), Value::Null);
+        let rows = render(&ctx).tooltip(Some(&stats(3)), None);
 
         assert_eq!(rows.as_array().map(Vec::len), Some(3));
-        assert_eq!(fewer.as_array().map(Vec::len), Some(2));
         assert_eq!(rows[0]["key"], "Reviews due now");
         assert_eq!(rows[2]["key"], "New (from ranki)");
         assert_eq!(rows[2]["value"], "3");
