@@ -29,6 +29,7 @@ advanced = true
 [[widget]]
 id = "banki"
 entry = "bar.luau"
+# Selects the Rust dispatch handler at build time, intentionally not emitted into banki/plugin.toml.
 handler = "dispatch"
 
 [widget.actions]

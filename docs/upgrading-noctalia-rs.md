@@ -6,7 +6,7 @@ enough. Wait for a published crate version.
 ## Run the bump
 
 1. Open **Actions → Bump noctalia-rs → Run workflow** with the released
-   version, for example `0.2.1`. For the pull request to trigger CI
+   version, for example `X.Y.Z`. For the pull request to trigger CI
    automatically, set a `BANKI_TOKEN` repository secret with fine-grained
    `Contents: read and write` and `Pull requests: read and write`. Without it,
    the workflow uses `GITHUB_TOKEN`, and GitHub does not start a second
