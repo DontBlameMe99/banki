@@ -27,14 +27,9 @@ const TRANSLATIONS: &[(&str, &str)] = &[
         "settings.follow_accent.description",
         "Tints the icon and number from the palette. Off uses the bundled icon color.",
     ),
-    ("settings.include_new.label", "Include new cards"),
-    (
-        "settings.include_new.description",
-        "Adds the new count reported by ranki to the badge.",
-    ),
     ("tooltip.reviews", "Reviews due now"),
     ("tooltip.learning", "Learning due now"),
-    ("tooltip.new", "New (from ranki)"),
+    ("tooltip.new", "New due now"),
     ("tooltip.error", "Ranki stats failed"),
     ("tooltip.waiting", "Waiting for ranki data"),
 ];
@@ -170,10 +165,10 @@ mod tests {
         state::reset();
 
         let first = sample("new=4 learning=2 review=3 total=99");
-        assert_eq!(number(&first).as_deref(), Some("5"));
+        assert_eq!(number(&first).as_deref(), Some("9"));
 
         let second = sample_error("ranki stats failed: bad output");
-        assert_eq!(number(&second).as_deref(), Some("5"));
+        assert_eq!(number(&second).as_deref(), Some("9"));
         assert!(
             tooltip_text(&second).contains("ranki stats failed: bad output")
         );
@@ -212,7 +207,7 @@ mod tests {
         let good = sample("new=1 learning=2 review=3 total=9");
 
         assert!(!tooltip_text(&good).contains("Ranki stats failed"));
-        assert_eq!(number(&good).as_deref(), Some("5"));
+        assert_eq!(number(&good).as_deref(), Some("6"));
 
         state::reset();
     }
@@ -230,7 +225,7 @@ mod tests {
 
         let ops = dispatch(&ctx).expect("dispatch");
 
-        assert_eq!(number(&ops).as_deref(), Some("5"));
+        assert_eq!(number(&ops).as_deref(), Some("6"));
         assert!(!ops.iter().any(|op| matches!(op, Op::SetInterval { .. })));
 
         state::reset();
