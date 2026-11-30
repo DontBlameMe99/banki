@@ -1,8 +1,8 @@
 use std::sync::Mutex;
 
-use crate::lock;
 use crate::ranki::Stats;
 use crate::render;
+use crate::sync::lock;
 
 static DATA: Mutex<Option<State>> = Mutex::new(None);
 

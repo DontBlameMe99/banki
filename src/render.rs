@@ -6,8 +6,8 @@ use noctalia_rs::ui::UiNode;
 use noctalia_rs::{Context, Op, ui};
 use serde_json::{Value, json};
 
-use crate::lock;
 use crate::ranki::Stats;
+use crate::sync::lock;
 
 const ICON_SOURCE: &str = "assets/anki.svg";
 const ICON_FILL: &str = "#80C2EE";

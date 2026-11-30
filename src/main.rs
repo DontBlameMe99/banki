@@ -1,12 +1,11 @@
 mod ranki;
 mod render;
 mod state;
+mod sync;
 #[cfg(test)]
 mod test_support;
 
-use std::env;
 use std::process::ExitCode;
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use noctalia_rs::{Context, Op, Plugin, Result};
 use serde_json::Value;
@@ -33,10 +32,6 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("tooltip.error", "Ranki stats failed"),
     ("tooltip.waiting", "Waiting for ranki data"),
 ];
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 fn main() -> ExitCode {
     noctalia_rs::run(&plugin_with_translations())
@@ -122,6 +117,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::sync::lock;
     use crate::test_support::{context, render_tree, tooltip_text};
 
     static TEST_SERIAL: Mutex<()> = Mutex::new(());
