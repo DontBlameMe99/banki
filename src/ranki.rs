@@ -1,3 +1,14 @@
+//! The contract with the `ranki` binary.
+//!
+//! This is the only module that knows the shape of `ranki stats` stdout, so a
+//! change on ranki's side lands here and nowhere else.
+//!
+//! The `Error` messages are user-visible: `main` stores them in the shared
+//! cache and `render` prints them in the bar tooltip. Their precedence is
+//! therefore part of the behaviour, not an implementation detail — when one
+//! sample fails for several reasons at once, the first check in
+//! [`parse_sample`] is the message the user reads.
+
 use std::error::Error as StdError;
 use std::fmt;
 use std::result::Result as StdResult;
@@ -5,6 +16,7 @@ use std::str;
 
 pub type Result<T> = StdResult<T, Error>;
 
+/// A message destined for the bar tooltip.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Error(String);
 
@@ -22,6 +34,7 @@ impl Error {
     }
 }
 
+/// The counts ranki reports, minus `total`.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Stats {
     pub new: i64,
@@ -31,7 +44,8 @@ pub struct Stats {
 
 impl Stats {
     /// Cards learnable now: new, learning, and review from ranki. The `total`
-    /// from ranki is all cards, not a daily total, so it is deliberately absent.
+    /// from ranki is all cards, not a daily total, so it is deliberately
+    /// absent.
     pub const fn due(&self) -> i64 {
         self.new
             .saturating_add(self.learning)
@@ -39,6 +53,7 @@ impl Stats {
     }
 }
 
+/// How the `ranki stats` process ended, as reported by Noctalia's runner.
 #[derive(Clone, Copy)]
 pub enum Status {
     Complete,
@@ -55,6 +70,11 @@ pub struct Sample<'a> {
     pub status: Status,
 }
 
+/// Turns one sample into stats.
+///
+/// The checks run in a fixed order — timeout, truncation, exit code, UTF-8,
+/// then the body — because with several faults at once the earliest one is the
+/// error the user sees.
 pub fn parse_sample(sample: Sample<'_>) -> Result<Stats> {
     match sample.status {
         Status::TimedOut => return Err(Error::new("ranki stats timed out")),
@@ -65,6 +85,8 @@ pub fn parse_sample(sample: Sample<'_>) -> Result<Stats> {
     }
     if sample.exit_code != 0 {
         let detail = sample.stderr.trim();
+        // Noctalia reports a missing binary as exit code 127 without stderr,
+        // which is worth spelling out instead of echoing the code.
         if sample.exit_code == 127 && detail.is_empty() {
             return Err(Error::new("ranki is not installed or not on PATH"));
         }
@@ -79,8 +101,18 @@ pub fn parse_sample(sample: Sample<'_>) -> Result<Stats> {
     parse(stdout)
 }
 
-/// Reads `new=N learning=N review=N total=N` from ranki's stdout. Other
-/// fields are ignored; `total` is validated but never reported as a count.
+/// Reads `new=N learning=N review=N total=N` from ranki's stdout. Other fields
+/// are ignored.
+pub fn parse(stdout: &str) -> Result<Stats> {
+    let mut parsed = Parsed::default();
+    for token in stdout.split_whitespace() {
+        parsed.record(token)?;
+    }
+    parsed.into_stats()
+}
+
+/// The counts seen in one `ranki stats` output, before `into_stats` decides
+/// which of them are required.
 #[derive(Default)]
 struct Parsed {
     new: Option<i64>,
@@ -90,53 +122,52 @@ struct Parsed {
 }
 
 impl Parsed {
+    /// Reads one whitespace-separated `key=value` token. Unknown keys and
+    /// tokens without `=` are ignored, and a repeated key keeps its last value.
     fn record(&mut self, token: &str) -> Result<()> {
-        if let Some(value) = token.strip_prefix("new=") {
-            self.new = Some(count("new", value)?);
-        } else if let Some(value) = token.strip_prefix("learning=") {
-            self.learning = Some(count("learning", value)?);
-        } else if let Some(value) = token.strip_prefix("review=") {
-            self.review = Some(count("review", value)?);
-        } else if let Some(value) = token.strip_prefix("total=") {
-            self.total = Some(count("total", value)?);
-        }
+        let Some((key, value)) = token.split_once('=') else {
+            return Ok(());
+        };
+        let slot = match key {
+            "new" => &mut self.new,
+            "learning" => &mut self.learning,
+            "review" => &mut self.review,
+            "total" => &mut self.total,
+            _ => return Ok(()),
+        };
+        *slot = Some(count(key, value)?);
         Ok(())
     }
 
+    /// `total` is required by the contract but never reported: it counts every
+    /// card in the collection, not the cards due today.
     fn into_stats(self) -> Result<Stats> {
-        if self.total.is_none() {
+        let (Some(new), Some(learning), Some(review), Some(_)) =
+            (self.new, self.learning, self.review, self.total)
+        else {
             return Err(incomplete_stats());
-        }
+        };
         Ok(Stats {
-            new: self.new.ok_or_else(incomplete_stats)?,
-            learning: self.learning.ok_or_else(incomplete_stats)?,
-            review: self.review.ok_or_else(incomplete_stats)?,
+            new,
+            learning,
+            review,
         })
     }
 }
 
 fn incomplete_stats() -> Error {
-    Error(
-        "ranki stats did not report new, learning, review, and total"
-            .to_owned(),
-    )
+    Error::new("ranki stats did not report new, learning, review, and total")
 }
 
-pub fn parse(stdout: &str) -> Result<Stats> {
-    let mut parsed = Parsed::default();
-    for token in stdout.split_whitespace() {
-        parsed.record(token)?;
-    }
-    parsed.into_stats()
-}
-
+/// Counts are non-negative integers; ranki prints nothing else, so anything
+/// else is a contract violation reported with the offending value.
 fn count(key: &str, value: &str) -> Result<i64> {
     value
         .parse::<i64>()
         .ok()
         .filter(|number| *number >= 0)
         .ok_or_else(|| {
-            Error(format!("invalid {key} count from ranki: {value}"))
+            Error::new(format!("invalid {key} count from ranki: {value}"))
         })
 }
 

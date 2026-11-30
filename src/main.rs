@@ -1,19 +1,39 @@
+//! Crate root and plugin entry point for the `banki-helper` binary.
+//!
+//! `noctalia-rs-build` generates `plugin()` into `OUT_DIR` and it is included
+//! here, so this module holds the parts the generated code cannot supply: the
+//! translation table, the event handler, and the decoding of Noctalia's ipc
+//! payload. Everything else has a module of its own: `ranki` runs and parses
+//! `ranki stats`, `state` keeps the last result, and `render` turns a result
+//! into bar ops.
+//!
+//! The generated `plugin()` refers to `dispatch` by bare name, so the handler
+//! has to stay at the crate root.
+
 mod ranki;
 mod render;
 mod state;
+mod sync;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod tests;
 
-use std::env;
 use std::process::ExitCode;
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use noctalia_rs::{Context, Op, Plugin, Result};
 use serde_json::Value;
 
 include!(concat!(env!("OUT_DIR"), "/generated.rs"));
 
+/// Every user-facing string the generated settings and the tooltip look up.
+///
+/// Keys are dotted translation paths: `test_support` rebuilds the nested tree
+/// the host expects by splitting on `.`, so each key's last segment is the
+/// leaf. Values are the text the user reads, so they stay verbatim.
 const TRANSLATIONS: &[(&str, &str)] = &[
+    // Settings. A refresh interval and an accent fallback are not obvious from
+    // their labels, so those two carry a description.
     ("settings.refresh_seconds.label", "Refresh interval"),
     (
         "settings.refresh_seconds.description",
@@ -27,6 +47,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
         "settings.follow_accent.description",
         "Tints the icon and number from the palette. Off uses the bundled icon color.",
     ),
+    // Tooltip rows.
     ("tooltip.reviews", "Reviews due now"),
     ("tooltip.learning", "Learning due now"),
     ("tooltip.new", "New due now"),
@@ -34,18 +55,17 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("tooltip.waiting", "Waiting for ranki data"),
 ];
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 fn main() -> ExitCode {
     noctalia_rs::run(&plugin_with_translations())
 }
 
+/// The generated plugin with its translations attached.
 fn plugin_with_translations() -> Plugin {
-    TRANSLATIONS
-        .iter()
-        .fold(plugin(), |plugin, (key, value)| plugin.tr(*key, *value))
+    let mut plugin = plugin();
+    for (key, value) in TRANSLATIONS {
+        plugin = plugin.tr(*key, *value);
+    }
+    plugin
 }
 
 #[expect(
@@ -62,229 +82,57 @@ fn dispatch(ctx: &Context) -> Result<Vec<Op>> {
     }
 }
 
-fn sampled(ctx: &Context) -> Vec<Op> {
-    let result = ctx.payload_str("error").map_or_else(
-        || parse_sample(ctx),
-        |message| Err(ranki::Error::new(message)),
-    );
-    match result {
-        Ok(stats) => {
-            let current = state::store(stats);
-            render::ops(ctx, state::view(Some(&current)))
-        }
-        Err(error) => {
-            let current = state::record_error(error.to_string());
-            render::ops(ctx, state::view(Some(&current)))
-        }
-    }
-}
-
-fn parse_sample(ctx: &Context) -> ranki::Result<ranki::Stats> {
-    let stdout = ctx.payload_bytes("stdout").unwrap_or_default();
-    let stderr = ctx.payload_str("stderr").unwrap_or_default();
-    let timed_out = ctx
-        .payload
-        .get("timed_out")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let stdout_truncated = ctx
-        .payload
-        .get("stdout_truncated")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    ranki::parse_sample(ranki::Sample {
-        stdout: &stdout,
-        stderr: &stderr,
-        exit_code: ctx
-            .payload
-            .get("exit_code")
-            .and_then(Value::as_i64)
-            .unwrap_or(-1),
-        status: if timed_out {
-            ranki::Status::TimedOut
-        } else if stdout_truncated {
-            ranki::Status::Truncated
-        } else {
-            ranki::Status::Complete
-        },
-    })
-}
-
+/// Renders the last known result, used by every event that only needs a
+/// repaint.
 fn render_cached(ctx: &Context) -> Vec<Op> {
     let cached = state::cached();
     render::ops(ctx, state::view(cached.as_ref()))
 }
 
-#[cfg(test)]
-mod tests {
-    use std::sync::Mutex;
+/// Renders one sample payload. A good parse replaces the stats and clears the
+/// error; a bad one records the error and keeps the last stats on screen.
+fn sampled(ctx: &Context) -> Vec<Op> {
+    let parsed = ctx.payload_str("error").map_or_else(
+        || parse_sample(ctx),
+        |message| Err(ranki::Error::new(message)),
+    );
+    let current = parsed.map_or_else(
+        |error| state::record_error(error.to_string()),
+        state::store,
+    );
+    render::ops(ctx, state::view(Some(&current)))
+}
 
-    use serde_json::{Value, json};
+/// Decodes Noctalia's async-runner payload into a `ranki::Sample`. A field the
+/// runner omits falls back to the sample defaults instead of failing.
+fn parse_sample(ctx: &Context) -> ranki::Result<ranki::Stats> {
+    let stdout = ctx.payload_bytes("stdout").unwrap_or_default();
+    let stderr = ctx.payload_str("stderr").unwrap_or_default();
+    // A timeout wins over truncation: a process we killed has no trustworthy
+    // output either way.
+    let status = if bool_or(&ctx.payload, "timed_out", false) {
+        ranki::Status::TimedOut
+    } else if bool_or(&ctx.payload, "stdout_truncated", false) {
+        ranki::Status::Truncated
+    } else {
+        ranki::Status::Complete
+    };
+    ranki::parse_sample(ranki::Sample {
+        stdout: &stdout,
+        stderr: &stderr,
+        // The runner reports -1 when it never collected an exit code.
+        exit_code: i64_or(&ctx.payload, "exit_code", -1),
+        status,
+    })
+}
 
-    use super::*;
-    use crate::test_support::{context, render_tree, tooltip_text};
+/// A boolean field of an ipc payload, or `default` when the runner omits it.
+fn bool_or(payload: &Value, key: &str, default: bool) -> bool {
+    payload.get(key).and_then(Value::as_bool).unwrap_or(default)
+}
 
-    static TEST_SERIAL: Mutex<()> = Mutex::new(());
-
-    fn sample_context(payload: Value) -> Context {
-        let mut ctx =
-            context(json!({}), json!({ "bar": { "vertical": false } }));
-        ctx.event = "ipc".to_owned();
-        ctx.payload = payload;
-        ctx
-    }
-
-    fn sample(stdout: &str) -> Vec<Op> {
-        sampled(&sample_context(json!({
-            "event": "sample",
-            "stdout": stdout,
-            "stderr": "",
-            "exit_code": 0,
-            "timed_out": false,
-            "stdout_truncated": false,
-        })))
-    }
-
-    fn sample_payload(payload: Value) -> Vec<Op> {
-        sampled(&sample_context(payload))
-    }
-
-    fn sample_error(message: &str) -> Vec<Op> {
-        sample_payload(json!({ "event": "sample", "error": message }))
-    }
-
-    fn number(ops: &[Op]) -> Option<String> {
-        render_tree(ops)["children"][1]["props"]["text"]
-            .as_str()
-            .map(str::to_owned)
-    }
-
-    #[test]
-    fn test_failed_sample_keeps_last_count_and_reports_error() {
-        let _serial = lock(&TEST_SERIAL);
-        state::reset();
-
-        let first = sample("new=4 learning=2 review=3 total=99");
-        assert_eq!(number(&first).as_deref(), Some("9"));
-
-        let second = sample_error("ranki stats failed: bad output");
-        assert_eq!(number(&second).as_deref(), Some("9"));
-        assert!(
-            tooltip_text(&second).contains("ranki stats failed: bad output")
-        );
-
-        state::reset();
-    }
-
-    #[test]
-    fn test_missing_ranki_shows_error_before_first_count() {
-        let _serial = lock(&TEST_SERIAL);
-        state::reset();
-
-        let missing = sample_error("ranki is not installed or not on PATH");
-        assert_eq!(number(&missing).as_deref(), Some("..."));
-        assert!(
-            tooltip_text(&missing)
-                .contains("ranki is not installed or not on PATH")
-        );
-
-        let ctx = context(json!({}), json!({ "bar": { "vertical": false } }));
-        let cached = render_cached(&ctx);
-        assert!(
-            tooltip_text(&cached)
-                .contains("ranki is not installed or not on PATH")
-        );
-
-        state::reset();
-    }
-
-    #[test]
-    fn test_successful_sample_clears_previous_error() {
-        let _serial = lock(&TEST_SERIAL);
-        state::reset();
-
-        sample_error("ranki stats failed");
-        let good = sample("new=1 learning=2 review=3 total=9");
-
-        assert!(!tooltip_text(&good).contains("Ranki stats failed"));
-        assert_eq!(number(&good).as_deref(), Some("6"));
-
-        state::reset();
-    }
-
-    #[test]
-    fn test_cached_render_keeps_count_without_timer_write() {
-        let _serial = lock(&TEST_SERIAL);
-        state::reset();
-
-        sample("new=1 learning=2 review=3 total=9");
-        let mut ctx =
-            context(json!({}), json!({ "bar": { "vertical": false } }));
-        ctx.event = "render".to_owned();
-        ctx.payload = json!({ "source": "load" });
-
-        let ops = dispatch(&ctx).expect("dispatch");
-
-        assert_eq!(number(&ops).as_deref(), Some("6"));
-        assert!(!ops.iter().any(|op| matches!(op, Op::SetInterval { .. })));
-
-        state::reset();
-    }
-
-    #[test]
-    fn test_sample_payload_flags_and_bytes_are_honored() {
-        let _serial = lock(&TEST_SERIAL);
-        state::reset();
-
-        let marker = sample_payload(json!({
-            "event": "sample",
-            "stdout": { "__noctalia_rs_bytes": "ff" },
-            "stderr": "",
-            "exit_code": 0,
-            "timed_out": false,
-            "stdout_truncated": false,
-        }));
-        assert_eq!(number(&marker).as_deref(), Some("..."));
-        assert!(
-            tooltip_text(&marker).contains("ranki stats printed invalid UTF-8")
-        );
-
-        let timeout = sample_payload(json!({
-            "event": "sample",
-            "stdout": "",
-            "stderr": "",
-            "exit_code": -1,
-            "timed_out": true,
-            "stdout_truncated": false,
-        }));
-        assert!(tooltip_text(&timeout).contains("ranki stats timed out"));
-
-        let truncated = sample_payload(json!({
-            "event": "sample",
-            "stdout": "new=1",
-            "stderr": "",
-            "exit_code": 0,
-            "timed_out": false,
-            "stdout_truncated": true,
-        }));
-        assert!(
-            tooltip_text(&truncated)
-                .contains("ranki stats output was truncated")
-        );
-
-        let missing = sample_payload(json!({
-            "event": "sample",
-            "stdout": "",
-            "stderr": "",
-            "exit_code": 127,
-            "timed_out": false,
-            "stdout_truncated": false,
-        }));
-        assert!(
-            tooltip_text(&missing)
-                .contains("ranki is not installed or not on PATH")
-        );
-
-        state::reset();
-    }
+/// An integer field of an ipc payload, or `default` when it is absent or is
+/// not an integer.
+fn i64_or(payload: &Value, key: &str, default: i64) -> i64 {
+    payload.get(key).and_then(Value::as_i64).unwrap_or(default)
 }

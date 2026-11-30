@@ -1,11 +1,34 @@
 #!/usr/bin/env python3
-"""Require two embedded images in the description of a code-changing PR."""
+"""Require before/after screenshots in the description of a code-changing PR.
 
+`.github/workflows/pr-screenshots.yml` writes the PR's changed file list to a
+text file and runs
+
+    python3 .github/scripts/check_pr_screenshots.py <changed-files.txt>
+
+with the PR body in `$PR_BODY`. The body counts as illustrated when it embeds
+at least `MIN_IMAGES` distinct images that GitHub actually renders, so images
+inside comments, code spans, and fenced or indented code blocks do not count,
+and the same source listed twice counts once.
+
+Exit codes:
+    0  the PR changed no code (check skipped), or it showed enough images
+    1  the PR changed code but showed fewer than `MIN_IMAGES` images
+    2  the wrong number of command-line arguments
+"""
+
+import itertools
 import os
 import re
 import sys
 from pathlib import Path
 
+# AGENTS.md asks for a labeled Before and After screenshot, hence two.
+MIN_IMAGES = 2
+
+# A changed file counts as code when its suffix is below or its bare name is in
+# CODE_NAMES. Everything else -- Markdown, TOML, JSON, images, the committed
+# helper binary -- is documentation or data, and those PRs are exempt.
 CODE_SUFFIXES = {
     ".c", ".cc", ".cpp", ".cs", ".css", ".go", ".h", ".hpp", ".html",
     ".java", ".js", ".jsx", ".kt", ".lua", ".luau", ".nix", ".php", ".py",
@@ -14,6 +37,8 @@ CODE_SUFFIXES = {
 }
 CODE_NAMES = {"Dockerfile", "Justfile", "Makefile"}
 
+# The Markdown rules below are hard-won: change them only with matching
+# before/after evidence, and keep their bodies byte for byte.
 HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 CODE_SPAN = re.compile(r"(`+)(?!`).*?(?<!`)\1(?!`)", re.DOTALL)
 FENCE = re.compile(r"(`{3,}|~{3,})(.*)")
@@ -36,8 +61,14 @@ LINK_DEFINITION = re.compile(
 )
 
 
+def first_group(match, skip=0):
+    """Return the first non-empty capture group of `match`, after `skip` ones."""
+    groups = match.groups()[skip:]
+    return next((group for group in groups if group), "").strip()
+
+
 def rendered_matches(pattern, body):
-    """Yield image matches whose exclamation mark is not escaped."""
+    """Yield image matches whose exclamation mark is not backslash-escaped."""
     for match in pattern.finditer(body):
         start = match.start()
         if body[start] != "!":
@@ -52,15 +83,56 @@ def rendered_matches(pattern, body):
             yield match
 
 
+def leading_spaces(text):
+    """Width of `text`'s leading spaces; tabs are not counted here."""
+    return len(text) - len(text.lstrip(" "))
+
+
+class Fence:
+    """An open fenced code block, tracked per CommonMark's fence rules."""
+
+    def __init__(self):
+        self.reset()
+
+    @property
+    def is_open(self):
+        return bool(self.marker)
+
+    def reset(self):
+        self.marker = ""
+        self.quote = ""
+        self.indent = 0
+
+    def opened(self, marker, quote, indent):
+        self.marker = marker
+        self.quote = quote
+        self.indent = indent
+
+    def interrupted(self, quote, marker_line):
+        """True when the block cannot continue: the quote depth or indent fell."""
+        return (
+            quote.count(">") != self.quote.count(">")
+            or leading_spaces(marker_line) < self.indent
+        )
+
+    def closed_by(self, marker):
+        """True when `marker` closes this block: same character, long enough, bare."""
+        return (
+            marker is not None
+            and marker.group(1)[0] == self.marker[0]
+            and len(marker.group(1)) >= len(self.marker)
+            and not marker.group(2).strip()
+        )
+
+
 def visible_lines(body):
-    """Drop comments and code that GitHub does not render as images."""
+    """Drop comments and code that GitHub does not render into the body."""
     body = HTML_COMMENT.sub("", body)
-    fence = None
-    fence_quote = ""
-    fence_indent = 0
+    fence = Fence()
     paragraph = False
     list_indent = None
     kept = []
+
     for line in body.splitlines():
         quote_match = QUOTE_PREFIX.match(line)
         quote = quote_match.group(1) if quote_match else ""
@@ -69,33 +141,23 @@ def visible_lines(body):
         marker_line = content[item.end():] if item else content
         marker = FENCE.match(marker_line.lstrip())
 
-        if fence is not None:
-            if quote.count(">") != fence_quote.count(">"):
-                fence = None
+        if fence.is_open:
+            if fence.interrupted(quote, marker_line):
+                # The container ended first: reset and treat this line as
+                # ordinary content, exactly as GitHub does.
+                fence.reset()
                 paragraph = False
                 list_indent = None
-            elif len(marker_line) - len(marker_line.lstrip(" ")) < fence_indent:
-                fence = None
+            elif fence.closed_by(marker):
+                fence.reset()
                 paragraph = False
                 list_indent = None
+                continue
             else:
-                if (
-                    marker
-                    and marker.group(1)[0] == fence[0]
-                    and len(marker.group(1)) >= len(fence)
-                    and not marker.group(2).strip()
-                ):
-                    fence = None
-                    fence_quote = ""
-                    fence_indent = 0
-                    paragraph = False
-                    list_indent = None
                 continue
 
         if marker:
-            fence = marker.group(1)
-            fence_quote = quote
-            fence_indent = len(marker_line) - len(marker_line.lstrip(" "))
+            fence.opened(marker.group(1), quote, leading_spaces(marker_line))
             paragraph = False
             list_indent = None
             continue
@@ -109,76 +171,107 @@ def visible_lines(body):
             list_indent = None
             kept.append(content)
             continue
-        indent = 4 if content.startswith("\t") else len(content) - len(content.lstrip(" "))
+        # One leading tab is worth four spaces, as CommonMark counts it.
+        indent = 4 if content.startswith("\t") else leading_spaces(content)
         if list_indent is not None and indent >= list_indent + 4:
             continue
         if indent >= 4 and not paragraph and list_indent is None:
             continue
         kept.append(content)
         paragraph = True
+
     return CODE_SPAN.sub("", "\n".join(kept))
 
+
 def normalized_label(label):
+    """Fold a reference label the way Markdown does before matching it."""
     return " ".join(label.strip().lower().split())
 
 
-def embedded_images(body):
-    body = visible_lines(body)
+def unique_sources(candidates):
+    """Drop empty and repeated image sources, keeping first-seen order."""
     sources = []
-    for pattern in (MARKDOWN_IMAGE, HTML_IMAGE):
-        for match in rendered_matches(pattern, body):
-            source = next((group for group in match.groups() if group), "").strip()
-            if source and source not in sources:
-                sources.append(source)
-
-    definitions = {}
-    for match in LINK_DEFINITION.finditer(body):
-        source = next((group for group in match.groups()[1:] if group), "").strip()
-        if source:
-            label = normalized_label(match.group(1))
-            if label not in definitions:
-                definitions[label] = source
-
-    labels = []
-    for match in rendered_matches(REFERENCE_IMAGE, body):
-        labels.append(match.group(2) or match.group(1))
-    for match in rendered_matches(SHORTCUT_IMAGE, body):
-        labels.append(match.group(1))
-    for label in labels:
-        source = definitions.get(normalized_label(label))
+    for candidate in candidates:
+        source = candidate.strip()
         if source and source not in sources:
             sources.append(source)
     return sources
 
 
-def changed_code_files(path):
-    files = [line.strip() for line in Path(path).read_text(encoding="utf-8").splitlines()]
-    files = [name for name in files if name]
-    return [name for name in files if Path(name).suffix.lower() in CODE_SUFFIXES or Path(name).name in CODE_NAMES]
+def link_definitions(body):
+    """Map normalized reference labels to the URL they point at."""
+    definitions = {}
+    for match in LINK_DEFINITION.finditer(body):
+        source = first_group(match, skip=1)
+        if source:
+            definitions.setdefault(normalized_label(match.group(1)), source)
+    return definitions
 
 
-def main():
-    if len(sys.argv) != 2:
+def referenced_labels(body):
+    """Yield the labels of `![alt][label]` and `![label]` images in order."""
+    for match in rendered_matches(REFERENCE_IMAGE, body):
+        yield match.group(2) or match.group(1)
+    for match in rendered_matches(SHORTCUT_IMAGE, body):
+        yield match.group(1)
+
+
+def embedded_images(body):
+    """Return the distinct image sources the PR description renders."""
+    body = visible_lines(body)
+    definitions = link_definitions(body)
+    inline = (
+        first_group(match)
+        for pattern in (MARKDOWN_IMAGE, HTML_IMAGE)
+        for match in rendered_matches(pattern, body)
+    )
+    referenced = (
+        definitions.get(normalized_label(label), "")
+        for label in referenced_labels(body)
+    )
+    return unique_sources(itertools.chain(inline, referenced))
+
+
+def is_code_path(name):
+    """True when a changed file is code, per CODE_SUFFIXES and CODE_NAMES."""
+    path = Path(name)
+    return path.suffix.lower() in CODE_SUFFIXES or path.name in CODE_NAMES
+
+
+def changed_code_files(listing_path):
+    """Return the code files listed in the changed-files file GitHub wrote."""
+    text = Path(listing_path).read_text(encoding="utf-8")
+    names = map(str.strip, text.splitlines())
+    return [name for name in names if name and is_code_path(name)]
+
+
+def report_missing_images(found, code_files):
+    """Explain the failure: what was found, and which code files caused the check."""
+    print("::error::Code-changing PR needs two embedded images in the PR description.")
+    print(f"Found {found}. Embed a Before screenshot and an After screenshot.")
+    print("Source files changed:")
+    for name in code_files:
+        print(f"  {name}")
+
+
+def main(argv):
+    if len(argv) != 2:
         print("usage: check_pr_screenshots.py <changed-files.txt>", file=sys.stderr)
         return 2
 
-    code_files = changed_code_files(sys.argv[1])
+    code_files = changed_code_files(argv[1])
     if not code_files:
         print("No source files changed; screenshot check skipped.")
         return 0
 
     images = embedded_images(os.environ.get("PR_BODY", ""))
-    if len(images) >= 2:
+    if len(images) >= MIN_IMAGES:
         print(f"Found {len(images)} embedded images in the PR description.")
         return 0
 
-    print("::error::Code-changing PR needs two embedded images in the PR description.")
-    print(f"Found {len(images)}. Embed a Before screenshot and an After screenshot.")
-    print("Source files changed:")
-    for name in code_files:
-        print(f"  {name}")
+    report_missing_images(len(images), code_files)
     return 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv))

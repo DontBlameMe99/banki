@@ -1,3 +1,11 @@
+//! Turns the cached view into the bar ops one refresh emits.
+//!
+//! Every render decision lives here: which node the bar shows, and what the
+//! tooltip lists. One rule governs all of them — an error never hides the last
+//! known count. A failed sample keeps the previous number on the bar and only
+//! appends the error to the tooltip; solely a widget that has never sampled
+//! successfully falls back to the placeholder.
+
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
@@ -6,21 +14,30 @@ use noctalia_rs::ui::UiNode;
 use noctalia_rs::{Context, Op, ui};
 use serde_json::{Value, json};
 
-use crate::lock;
 use crate::ranki::Stats;
+use crate::sync::lock;
 
+/// Bundled icon, drawn untouched whenever the widget cannot be tinted.
 const ICON_SOURCE: &str = "assets/anki.svg";
+/// Fill baked into `ICON_SOURCE`. It doubles as the label color when the widget
+/// does not follow the accent, so icon and label match in that mode.
 const ICON_FILL: &str = "#80C2EE";
-const SUCCESS: &str = "#4CAF50";
+/// Palette role the label color and the icon tint follow with the accent on.
 const ACCENT_ROLE: &str = "primary";
+
+/// Label text while no sample has succeeded yet.
 const PLACEHOLDER: &str = "...";
+/// Glyph, size, and color of the all-clear state.
 const CHECK_GLYPH: &str = "check";
 const CHECK_SIZE: i32 = 14;
+const SUCCESS: &str = "#4CAF50";
+
+/// Icon box size and the gap between the bar children.
 const IMAGE_SIZE: i32 = 16;
 const CONTAINER_GAP: i32 = 6;
 
-static LAST_ICON: Mutex<Option<(String, String)>> = Mutex::new(None);
-
+/// The cached sample one refresh renders: the last successful stats, if any,
+/// and the latest error, if any.
 #[derive(Clone, Copy)]
 pub struct View<'a> {
     stats: Option<&'a Stats>,
@@ -28,20 +45,26 @@ pub struct View<'a> {
 }
 
 impl<'a> View<'a> {
+    /// Both halves come from `state` and stay independent of one another, so a
+    /// failed refresh can still show the count it already had.
     pub const fn new(stats: Option<&'a Stats>, error: Option<&'a str>) -> Self {
         Self { stats, error }
     }
 }
 
-/// Bar ops for one refresh. An error keeps the last known count visible until
-/// the next successful sample.
+/// Bar ops for one refresh.
 pub fn ops(ctx: &Context, view: View<'_>) -> Vec<Op> {
     let settings = Settings::read(ctx);
     let colors = Colors::read(ctx, &settings);
-    let render = Render::new(ctx, colors, settings);
-    body_ops(&render, view)
+    let render = Render {
+        ctx,
+        colors,
+        settings,
+    };
+    render.ops(view)
 }
 
+/// Display settings, read once per refresh.
 #[expect(
     clippy::struct_excessive_bools,
     reason = "the fields mirror the plugin settings read on each refresh"
@@ -54,6 +77,7 @@ struct Settings {
 }
 
 impl Settings {
+    /// A key the host does not report falls back to its declared default.
     fn read(ctx: &Context) -> Self {
         Self {
             hide_icon: ctx.config_bool("hide_icon", false),
@@ -64,41 +88,135 @@ impl Settings {
     }
 }
 
+/// Palette values the bar children render with.
+///
+/// `label` is either a role name or a hex fill; a role name is resolved by the
+/// host at draw time and a hex is drawn as written.
+struct Colors {
+    label: &'static str,
+    icon: String,
+}
+
+impl Colors {
+    /// Accent-tinted label and icon with the accent on, the bundled fill with
+    /// it off.
+    fn read(ctx: &Context, settings: &Settings) -> Self {
+        if !settings.follow_accent {
+            return Self {
+                label: ICON_FILL,
+                icon: ICON_SOURCE.to_owned(),
+            };
+        }
+        let accent = ctx
+            .color(ACCENT_ROLE)
+            .and_then(Value::as_str)
+            .unwrap_or(ICON_FILL);
+        Self {
+            label: ACCENT_ROLE,
+            icon: ICONS.path(ctx, accent),
+        }
+    }
+}
+
+/// Memo for the tinted icon, shared by every refresh of this process.
+static ICONS: IconCache = IconCache::new();
+
+/// Single-entry memo of the SVG written for the last accent, so a refresh only
+/// rewrites the file when the palette changed.
+struct IconCache {
+    last: Mutex<Option<(String, String)>>,
+}
+
+impl IconCache {
+    const fn new() -> Self {
+        Self {
+            last: Mutex::new(None),
+        }
+    }
+
+    /// Path of the icon tinted with `accent`.
+    ///
+    /// The bundled source is returned untouched for `ICON_FILL`, and whenever
+    /// the host has no `pluginDir` or the tinted copy cannot be written, so the
+    /// bar always has an image to draw. The lock is held across the read and
+    /// the write: two refreshes must not interleave on the same file.
+    fn path(&self, ctx: &Context, accent: &str) -> String {
+        if accent == ICON_FILL {
+            return ICON_SOURCE.to_owned();
+        }
+        let mut memo = lock(&self.last);
+        if let Some((last, path)) = memo.as_ref()
+            && last == accent
+        {
+            return path.clone();
+        }
+        let Some(path) = Self::tinted(ctx, accent) else {
+            return ICON_SOURCE.to_owned();
+        };
+        *memo = Some((accent.to_owned(), path.clone()));
+        path
+    }
+
+    /// Writes `ICON_SOURCE` with every `ICON_FILL` occurrence replaced by
+    /// `accent`, named after the accent, into the widget data dir.
+    fn tinted(ctx: &Context, accent: &str) -> Option<String> {
+        let dir = ctx.host("pluginDir").and_then(Value::as_str)?;
+        let source =
+            fs::read_to_string(Path::new(dir).join(ICON_SOURCE)).ok()?;
+        let name = format!("anki-{}.svg", accent.trim_start_matches('#'));
+        let path = ctx.data_dir.join(name);
+        fs::write(&path, source.replace(ICON_FILL, accent)).ok()?;
+        Some(path.to_string_lossy().into_owned())
+    }
+
+    /// Forgets the memo so the next refresh writes the icon again.
+    #[cfg(test)]
+    fn clear(&self) {
+        *lock(&self.last) = None;
+    }
+}
+
+/// Render context for one refresh: what the ops are built from.
 struct Render<'a> {
     ctx: &'a Context,
     colors: Colors,
     settings: Settings,
 }
 
-impl<'a> Render<'a> {
-    const fn new(ctx: &'a Context, colors: Colors, settings: Settings) -> Self {
-        Self {
-            ctx,
-            colors,
-            settings,
+impl Render<'_> {
+    /// The bar ops for `view`: placeholder while waiting, hidden or a check
+    /// glyph when nothing is due, else the count. An error only adds a tooltip
+    /// row, so it never hides a count already known.
+    fn ops(&self, view: View<'_>) -> Vec<Op> {
+        match view.stats {
+            None => self.waiting(view.error),
+            Some(stats)
+                if stats.due() == 0
+                    && self.settings.hide_on_complete
+                    && view.error.is_none() =>
+            {
+                hidden()
+            }
+            Some(stats) if stats.due() == 0 => self.complete(stats, view.error),
+            Some(stats) => self.counts(stats, view.error),
         }
     }
 
+    /// Placeholder label before the first successful sample. An error still
+    /// reaches the tooltip, so a failure before any count is not silent.
     fn waiting(&self, error: Option<&str>) -> Vec<Op> {
-        vec![
-            Op::BarVisible { visible: true },
-            Op::BarRender {
-                tree: container(
-                    self.ctx,
-                    vec![
-                        image(&self.colors.icon),
-                        ui::label(json!({ "text": PLACEHOLDER })),
-                    ],
-                ),
-            },
-            Op::BarTooltip {
-                value: self.tooltip(None, error),
-            },
-        ]
+        let tree = container(
+            self.ctx,
+            vec![
+                image(&self.colors.icon),
+                ui::label(json!({ "text": PLACEHOLDER })),
+            ],
+        );
+        frame(tree, self.tooltip(None, error))
     }
 
-    fn counts(&self, current: Counts<'_>) -> Vec<Op> {
-        let Counts { stats, error } = current;
+    /// The due count, with the icon and the label each hidden on request.
+    fn counts(&self, stats: &Stats, error: Option<&str>) -> Vec<Op> {
         let mut children = Vec::with_capacity(2);
         if !self.settings.hide_icon {
             children.push(image(&self.colors.icon));
@@ -110,51 +228,40 @@ impl<'a> Render<'a> {
             })));
         }
 
-        vec![
-            Op::BarVisible { visible: true },
-            Op::BarRender {
-                tree: container(self.ctx, children),
-            },
-            Op::BarTooltip {
-                value: self.tooltip(Some(stats), error),
-            },
-        ]
+        frame(
+            container(self.ctx, children),
+            self.tooltip(Some(stats), error),
+        )
     }
 
+    /// The all-clear glyph, shown while the bar is not hidden on completion.
     fn complete(&self, stats: &Stats, error: Option<&str>) -> Vec<Op> {
-        vec![
-            Op::BarVisible { visible: true },
-            Op::BarRender {
-                tree: container(
-                    self.ctx,
-                    vec![ui::node(
-                        "glyph",
-                        json!({ "name": CHECK_GLYPH, "size": CHECK_SIZE, "color": SUCCESS }),
-                        Vec::new(),
-                    )],
-                ),
-            },
-            Op::BarTooltip {
-                value: self.tooltip(Some(stats), error),
-            },
-        ]
+        let tree = container(
+            self.ctx,
+            vec![ui::node(
+                "glyph",
+                json!({
+                    "name": CHECK_GLYPH,
+                    "size": CHECK_SIZE,
+                    "color": SUCCESS,
+                }),
+                Vec::new(),
+            )],
+        );
+        frame(tree, self.tooltip(Some(stats), error))
     }
 
-    fn tooltip(
-        &self,
-        maybe_stats: Option<&Stats>,
-        problem: Option<&str>,
-    ) -> Value {
+    /// Row list for the tooltip, or the single waiting line when there is
+    /// nothing to report.
+    fn tooltip(&self, stats: Option<&Stats>, error: Option<&str>) -> Value {
         let mut rows = Vec::new();
-        if let Some(stats) = maybe_stats {
-            rows.push(("tooltip.reviews", stats.review.to_string()));
-            rows.push(("tooltip.learning", stats.learning.to_string()));
+        if let Some(counts) = stats {
+            rows.push(("tooltip.reviews", counts.review.to_string()));
+            rows.push(("tooltip.learning", counts.learning.to_string()));
+            rows.push(("tooltip.new", counts.new.to_string()));
         }
-        if let Some(stats) = maybe_stats {
-            rows.push(("tooltip.new", stats.new.to_string()));
-        }
-        if let Some(error) = problem {
-            rows.push(("tooltip.error", error.to_owned()));
+        if let Some(message) = error {
+            rows.push(("tooltip.error", message.to_owned()));
         }
         if rows.is_empty() {
             return json!(self.ctx.tr("tooltip.waiting", &[]));
@@ -169,58 +276,17 @@ impl<'a> Render<'a> {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Counts<'a> {
-    stats: &'a Stats,
-    error: Option<&'a str>,
+/// The ops every visible refresh emits: the bar shows `tree`, the tooltip
+/// shows `tooltip`.
+fn frame(tree: UiNode, tooltip: Value) -> Vec<Op> {
+    vec![
+        Op::BarVisible { visible: true },
+        Op::BarRender { tree },
+        Op::BarTooltip { value: tooltip },
+    ]
 }
 
-/// Label color as a role name and icon path, both from the palette when
-/// `follow_accent` is on.
-struct Colors {
-    label: &'static str,
-    icon: String,
-}
-
-impl Colors {
-    fn read(ctx: &Context, settings: &Settings) -> Self {
-        if !settings.follow_accent {
-            return Self {
-                label: ICON_FILL,
-                icon: ICON_SOURCE.to_owned(),
-            };
-        }
-        let accent = ctx
-            .color(ACCENT_ROLE)
-            .and_then(Value::as_str)
-            .unwrap_or(ICON_FILL);
-        Self {
-            label: ACCENT_ROLE,
-            icon: icon_path(ctx, accent),
-        }
-    }
-}
-
-fn body_ops(render: &Render<'_>, view: View<'_>) -> Vec<Op> {
-    match view.stats {
-        None => render.waiting(view.error),
-        Some(current)
-            if view.error.is_none()
-                && current.due() == 0
-                && render.settings.hide_on_complete =>
-        {
-            hidden()
-        }
-        Some(current) if current.due() == 0 => {
-            render.complete(current, view.error)
-        }
-        Some(current) => render.counts(Counts {
-            stats: current,
-            error: view.error,
-        }),
-    }
-}
-
+/// No widget at all: invisible, with the tooltip cleared.
 fn hidden() -> Vec<Op> {
     vec![
         Op::BarVisible { visible: false },
@@ -228,6 +294,7 @@ fn hidden() -> Vec<Op> {
     ]
 }
 
+/// Centers `children` and lays them out along the bar's own axis.
 fn container(ctx: &Context, children: Vec<UiNode>) -> UiNode {
     let vertical = ctx
         .host("bar.vertical")
@@ -242,39 +309,18 @@ fn container(ctx: &Context, children: Vec<UiNode>) -> UiNode {
     }
 }
 
+/// The bar icon at the size the container expects.
 fn image(path: &str) -> UiNode {
     ui::node(
         "image",
-        json!({ "path": path, "width": IMAGE_SIZE, "height": IMAGE_SIZE, "fit": "contain" }),
+        json!({
+            "path": path,
+            "width": IMAGE_SIZE,
+            "height": IMAGE_SIZE,
+            "fit": "contain",
+        }),
         Vec::new(),
     )
-}
-
-/// Path of an icon tinted with `accent`, written once per color.
-fn icon_path(ctx: &Context, accent: &str) -> String {
-    if accent == ICON_FILL {
-        return ICON_SOURCE.to_owned();
-    }
-    let mut cache = lock(&LAST_ICON);
-    if let Some((last, path)) = cache.as_ref()
-        && last == accent
-    {
-        return path.clone();
-    }
-    let Some(path) = tinted_icon(ctx, accent) else {
-        return ICON_SOURCE.to_owned();
-    };
-    *cache = Some((accent.to_owned(), path.clone()));
-    path
-}
-
-fn tinted_icon(ctx: &Context, accent: &str) -> Option<String> {
-    let dir = ctx.host("pluginDir").and_then(Value::as_str)?;
-    let source = fs::read_to_string(Path::new(dir).join(ICON_SOURCE)).ok()?;
-    let name = format!("anki-{}.svg", accent.trim_start_matches('#'));
-    let path = ctx.data_dir.join(name);
-    fs::write(&path, source.replace(ICON_FILL, accent)).ok()?;
-    Some(path.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]
@@ -286,25 +332,30 @@ mod tests {
     use super::*;
     use crate::test_support::{context, render_tree, tooltip_text};
 
+    /// Empties the icon memo around a test, since it outlives one context.
     struct IconGuard;
 
     impl IconGuard {
         fn new() -> Self {
-            *lock(&LAST_ICON) = None;
+            ICONS.clear();
             Self
         }
     }
 
     impl Drop for IconGuard {
         fn drop(&mut self) {
-            *lock(&LAST_ICON) = None;
+            ICONS.clear();
         }
     }
 
     fn render(ctx: &Context) -> Render<'_> {
         let settings = Settings::read(ctx);
         let colors = Colors::read(ctx, &settings);
-        Render::new(ctx, colors, settings)
+        Render {
+            ctx,
+            colors,
+            settings,
+        }
     }
 
     fn stats(review: i64) -> Stats {
