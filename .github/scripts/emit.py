@@ -1,42 +1,60 @@
 #!/usr/bin/env python3
-"""Emit the noctalia-rs plugin and apply compatibility fixes to its Luau."""
+"""Regenerate `banki/` and apply the compatibility shims the emitter cannot express.
+
+    python3 .github/scripts/emit.py [helper-binary]
+
+`emit.py` runs the helper (default `target/release/banki-helper`) as
+`<helper> emit banki banki-helper` from the repository root, which rewrites the
+generated, committed plugin in place. Three shims then edit the generated Luau:
+
+  1. `add_nolint_headers` puts `--!nolint FunctionUnused` into every top-level
+     `banki/*.luau`. The widget callbacks are called by noctalia, not by Luau
+     code the analyzer can see, so it would otherwise flag them all.
+  2. `patch_entry` rewrites the widget entry `banki/bar.luau`: it gives the
+     entry the ranki sampling timer (so a failed first helper response cannot
+     strand it), queues overlapping refreshes instead of dropping them, reads
+     the shell settings it depends on, and turns a right click into a plugin
+     refresh.
+  3. `patch_bridge` rewrites `banki/lib/bridge.luau`: retired color roles and
+     setting paths, plus a cache key built from data the official validator
+     rejects, are dropped so `validate-plugins` and `luau-lsp` pass.
+
+Each rewrite asserts that the text it expects is present exactly once, so a
+changed emitter fails loudly here instead of silently shipping an unpatched
+plugin. The Luau literals below are the shim's payload: keep them byte for byte.
+
+Exit codes:
+    0  `banki/` was regenerated and patched
+    1  the helper failed, or the generated Luau no longer contains what a shim
+       expects (reason on stderr, prefixed with `emit.py:`)
+"""
 
 import re
 import subprocess
-import tomllib
 import sys
+import tomllib
 from pathlib import Path
 
-HELPER = sys.argv[1] if len(sys.argv) > 1 else "target/release/banki-helper"
 ROOT = Path(__file__).resolve().parents[2]
-manifest = tomllib.loads((ROOT / "banki/plugin.toml").read_text())
-entry_id = f"{manifest['id']}:{manifest['widget'][0]['id']}"
 
-subprocess.run(
-    [str(ROOT / HELPER), "emit", "banki", "banki-helper"],
-    check=True,
-    cwd=ROOT,
-)
+# The generated plugin directory, committed to the repository.
+PLUGIN_DIR = "banki"
+PLUGIN_MANIFEST = f"{PLUGIN_DIR}/plugin.toml"
+# Every top-level entry gets the nolint header; only the widget entry and the
+# bridge get the larger rewrites below.
+ENTRY_LUAU_GLOB = f"{PLUGIN_DIR}/*.luau"
+ENTRY_LUAU = f"{PLUGIN_DIR}/bar.luau"
+BRIDGE_LUAU = f"{PLUGIN_DIR}/lib/bridge.luau"
 
-for entry in sorted(ROOT.glob("banki/*.luau")):
-    text = entry.read_text()
-    if "--!nolint FunctionUnused" not in text:
-        lines = text.splitlines()
-        lines.insert(1, "--!nolint FunctionUnused")
-        entry.write_text("\n".join(lines) + "\n")
+# How the helper is asked to regenerate the plugin, and the binary name it
+# installs inside PLUGIN_DIR.
+DEFAULT_HELPER = "target/release/banki-helper"
+HELPER_EMIT_ARGS = ("emit", PLUGIN_DIR, "banki-helper")
 
+NOLINT_HEADER = "--!nolint FunctionUnused"
 
-bar = ROOT / "banki/bar.luau"
-text = bar.read_text()
-load = 'bridge.call("render", { source = "load" })'
-setup = next(
-    (line for line in text.splitlines() if line.startswith("bridge.setup(")),
-    None,
-)
-if setup is None:
-    raise SystemExit("emit.py: generated entry no longer sets up the bridge")
-# The entry owns the timer so a failed first helper response cannot strand it.
-interval = (
+# The sampling timer, shell-setting watcher, and interval reader the entry owns.
+SAMPLE_TIMER_LUAU = (
     "local sampling = false\n"
     "local refreshQueued = false\n"
     "local function sample(force)\n"
@@ -99,8 +117,9 @@ interval = (
     "end\n"
     "refreshInterval()"
 )
-text = text.replace(setup, setup + "\n" + interval, 1)
-waiting = (
+
+# What the entry renders before the first helper response arrives.
+WAITING_RENDER_LUAU = (
     "local waiting = barWidget.isVertical() and ui.column or ui.row\n"
     "barWidget.setVisible(true)\n"
     'barWidget.render(waiting({ gap = 6, align = "center", justify = "center" }, {\n'
@@ -109,62 +128,44 @@ waiting = (
     "}))\n"
     'barWidget.setTooltip(noctalia.tr("tooltip.waiting"))'
 )
-if load not in text:
-    raise SystemExit("emit.py: generated entry no longer loads the render")
-text = text.replace(load, waiting + "\nsample()", 1)
-update = 'function update() bridge.call("render", { source = "update" }) end'
-if update not in text:
-    raise SystemExit("emit.py: generated entry no longer updates on the timer")
-text = text.replace(update, "function update() sample() end", 1)
 
-ipc = 'function onIpc(event, payload) bridge.call("ipc", { event = event, payload = payload }) end'
-if ipc not in text:
-    raise SystemExit("emit.py: generated entry no longer forwards IPC")
-text = text.replace(
-    ipc,
+# The generated one-liners the entry shim replaces, and their replacements.
+RENDER_ON_LOAD = 'bridge.call("render", { source = "load" })'
+UPDATE_CALLBACK = 'function update() bridge.call("render", { source = "update" }) end'
+ON_QUERY_CALLBACK = "function onQuery(text) bridge.query(text) end\n"
+IPC_CALLBACK = (
+    'function onIpc(event, payload) bridge.call("ipc", { event = event, payload = payload }) end'
+)
+IPC_ROUTER_LUAU = (
     "function onIpc(event, payload)\n"
     '  if event == "refresh" then\n'
     "    sample(true)\n"
     "  else\n"
     '    bridge.call("ipc", { event = event, payload = payload })\n'
     "  end\n"
-    "end",
-    1,
+    "end"
 )
-config_changed = 'function onConfigChanged() bridge.call("config_changed") end'
-if config_changed not in text:
-    raise SystemExit("emit.py: generated entry no longer has onConfigChanged")
-text = text.replace(
-    config_changed,
+CONFIG_CHANGED_CALLBACK = 'function onConfigChanged() bridge.call("config_changed") end'
+CONFIG_CHANGED_LUAU = (
     "function onConfigChanged()\n"
     "  refreshInterval()\n"
     '  bridge.call("config_changed")\n'
-    "end",
-    1,
-)
-
-right = 'function onRightClick() bridge.call("right_click") end'
-direct = (
-    "function onRightClick()\n"
-    f'  noctalia.runAsync({{ "noctalia", "msg", "plugin", "{entry_id}", "all", "refresh" }})\n'
     "end"
 )
-if right not in text:
-    raise SystemExit("emit.py: generated entry no longer has onRightClick")
-text = text.replace(right, direct, 1)
+RIGHT_CLICK_CALLBACK = 'function onRightClick() bridge.call("right_click") end'
 
-unused_events = (
+# Events whose generated callback is a bare forwarding one-liner. Nothing in the
+# widget sets them, so they are removed; each must match exactly once.
+UNUSED_CALLBACK_EVENTS = (
     "click", "middle_click", "double_click",
     "outputs_changed", "enable", "disable",
     "suspend", "resume", "refresh", "close", "close_clicked",
     "refresh_clicked", "settings_clicked", "open_settings", "close_panel",
 )
-for event in unused_events:
-    pattern = rf'^function \w+\([^)]*\) bridge\.call\("{event}"\) end\n'
-    text, count = re.subn(pattern, "", text, flags=re.MULTILINE)
-    if count != 1:
-        raise SystemExit(f"emit.py: expected one unused {event} callback")
-for pattern, label in (
+
+# Callbacks that forward a payload rather than a bare event, so they need their
+# own pattern. The labels only feed the error message.
+UNUSED_CALLBACK_PATTERNS = (
     (
         r'^function onScroll\([^\n]*bridge\.call\("scroll",[^\n]*\n',
         "scroll",
@@ -187,19 +188,11 @@ for pattern, label in (
         r'^function onSearchChange\([^\n]*bridge\.call\("search_change",[^\n]*\n',
         "search_change",
     ),
-):
-    text, count = re.subn(pattern, "", text, flags=re.MULTILINE)
-    if count != 1:
-        raise SystemExit(f"emit.py: expected one unused {label} callback")
-query = "function onQuery(text) bridge.query(text) end\n"
-if query not in text:
-    raise SystemExit("emit.py: generated entry no longer defines onQuery")
-text = text.replace(query, "", 1)
-bar.write_text(text)
+)
 
-bridge = ROOT / "banki/lib/bridge.luau"
-text = bridge.read_text()
-for line in (
+# Lines the official validator rejects: color roles and setting paths that no
+# longer exist, and the clipboard binding that shadows a built-in.
+RETIRED_BRIDGE_LINES = (
     '  "surface_variant",\n',
     '  "outline",\n',
     '  "shell.lang",\n',
@@ -207,24 +200,151 @@ for line in (
     '  "general.language",\n',
     '  "desktop_widgets.widget",\n',
     '  clipboard = invoke(noctalia, "clipboardText"),\n',
-):
-    if line not in text:
-        raise SystemExit(
-            f"emit.py: generated bridge no longer contains {line.strip()}"
-        )
-    text = text.replace(line, "")
-start = "local function snapshot()"
-end = "\nend\n\nlocal function sameValue"
-if text.count(start) != 1 or text.count(end) != 1:
-    raise SystemExit("emit.py: generated bridge snapshot changed")
-before, rest = text.split(start, 1)
-_, after = rest.split(end, 1)
-snapshot = """local function snapshot()
+)
+
+# The generated cache key hashes the whole host snapshot; the validator rejects
+# that, so the shim replaces it with this fixed one.
+SNAPSHOT_START = "local function snapshot()"
+SNAPSHOT_END = "\nend\n\nlocal function sameValue"
+AFTER_SNAPSHOT = "\n\nlocal function sameValue"
+SNAPSHOT_LUAU = """local function snapshot()
   return {}, {
     pluginDir = invoke(noctalia, "pluginDir"),
     bar = { vertical = invoke(barWidget, "isVertical") },
     colors = { primary = invoke(noctalia, "getColor", "primary") },
   }
 end"""
-text = before + snapshot + "\n\nlocal function sameValue" + after
-bridge.write_text(text)
+
+
+def require(condition, message):
+    """Abort with `message`, prefixed by this script's name, unless `condition`."""
+    if not condition:
+        raise SystemExit(f"emit.py: {message}")
+
+
+def replace_once(text, old, new, message):
+    """Replace `old` once in `text`, or abort with `message` when it is absent."""
+    require(old in text, message)
+    return text.replace(old, new, 1)
+
+
+def find_line_starting_with(text, prefix):
+    """Return the first line of `text` starting with `prefix`, or None."""
+    return next((line for line in text.splitlines() if line.startswith(prefix)), None)
+
+
+def right_click_luau(entry_id):
+    """Right click refreshes the plugin through noctalia's own message bus."""
+    return (
+        "function onRightClick()\n"
+        f'  noctalia.runAsync({{ "noctalia", "msg", "plugin", "{entry_id}", "all", "refresh" }})\n'
+        "end"
+    )
+
+
+def unused_event_pattern(event):
+    """Match the forwarding one-liner the emitter generates for `event`."""
+    return rf'^function \w+\([^)]*\) bridge\.call\("{event}"\) end\n'
+
+
+def drop_callback(text, pattern, label):
+    """Remove the single callback `pattern` matches, or abort naming `label`."""
+    text, count = re.subn(pattern, "", text, flags=re.MULTILINE)
+    require(count == 1, f"expected one unused {label} callback")
+    return text
+
+
+def add_nolint_headers(root):
+    """Add NOLINT_HEADER under the directive line of every generated entry."""
+    for entry in sorted(root.glob(ENTRY_LUAU_GLOB)):
+        text = entry.read_text()
+        if NOLINT_HEADER in text:
+            continue
+        lines = text.splitlines()
+        lines.insert(1, NOLINT_HEADER)
+        entry.write_text("\n".join(lines) + "\n")
+
+
+def strip_unused_callbacks(text):
+    """Drop callbacks the widget never sets, so luau-lsp reports no dead code."""
+    for event in UNUSED_CALLBACK_EVENTS:
+        text = drop_callback(text, unused_event_pattern(event), event)
+    for pattern, label in UNUSED_CALLBACK_PATTERNS:
+        text = drop_callback(text, pattern, label)
+    return replace_once(
+        text, ON_QUERY_CALLBACK, "", "generated entry no longer defines onQuery"
+    )
+
+
+def patch_entry(path, entry_id):
+    """Rewrite the generated widget entry in `path` into the timer-owning one."""
+    text = path.read_text()
+
+    setup = find_line_starting_with(text, "bridge.setup(")
+    require(setup is not None, "generated entry no longer sets up the bridge")
+    # The entry owns the timer so a failed first helper response cannot strand it.
+    text = text.replace(setup, setup + "\n" + SAMPLE_TIMER_LUAU, 1)
+
+    text = replace_once(
+        text,
+        RENDER_ON_LOAD,
+        WAITING_RENDER_LUAU + "\nsample()",
+        "generated entry no longer loads the render",
+    )
+    text = replace_once(
+        text,
+        UPDATE_CALLBACK,
+        "function update() sample() end",
+        "generated entry no longer updates on the timer",
+    )
+    text = replace_once(
+        text,
+        IPC_CALLBACK,
+        IPC_ROUTER_LUAU,
+        "generated entry no longer forwards IPC",
+    )
+    text = replace_once(
+        text,
+        CONFIG_CHANGED_CALLBACK,
+        CONFIG_CHANGED_LUAU,
+        "generated entry no longer has onConfigChanged",
+    )
+    text = replace_once(
+        text,
+        RIGHT_CLICK_CALLBACK,
+        right_click_luau(entry_id),
+        "generated entry no longer has onRightClick",
+    )
+    path.write_text(strip_unused_callbacks(text))
+
+
+def patch_bridge(path):
+    """Drop retired roles and settings, then fix the generated cache key."""
+    text = path.read_text()
+    for line in RETIRED_BRIDGE_LINES:
+        require(line in text, f"generated bridge no longer contains {line.strip()}")
+        text = text.replace(line, "")
+    require(
+        text.count(SNAPSHOT_START) == 1 and text.count(SNAPSHOT_END) == 1,
+        "generated bridge snapshot changed",
+    )
+    before, rest = text.split(SNAPSHOT_START, 1)
+    _, after = rest.split(SNAPSHOT_END, 1)
+    path.write_text(before + SNAPSHOT_LUAU + AFTER_SNAPSHOT + after)
+
+
+def main(argv):
+    helper = Path(argv[1]) if len(argv) > 1 else Path(DEFAULT_HELPER)
+    manifest = tomllib.loads((ROOT / PLUGIN_MANIFEST).read_text())
+    entry_id = f"{manifest['id']}:{manifest['widget'][0]['id']}"
+
+    subprocess.run([str(ROOT / helper), *HELPER_EMIT_ARGS], check=True, cwd=ROOT)
+
+    add_nolint_headers(ROOT)
+    patch_entry(ROOT / ENTRY_LUAU, entry_id)
+    patch_bridge(ROOT / BRIDGE_LUAU)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

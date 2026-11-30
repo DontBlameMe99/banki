@@ -1,35 +1,78 @@
 #!/usr/bin/env python3
-"""Bump the plugin version in Cargo.toml and catalog.toml."""
+"""Bump the plugin version in Cargo.toml and catalog.toml.
+
+    python3 .github/scripts/bump-version.py <major|minor|patch>
+
+Both files carry the same single `version = "X.Y.Z"` line, and the release
+workflow reads the new version from stdout, so the version is the only thing
+printed on success.
+
+Exit codes:
+    0  the bump was applied; stdout is the new version, for example `1.0.3`
+    1  bad usage, unknown bump component, a missing version line, or the two
+       files disagreeing (the reason goes to stderr)
+"""
 
 import re
 import sys
 from pathlib import Path
 
-BUMP = sys.argv[1]
+# Both files must carry the same version line, before and after a bump.
 FILES = (Path("Cargo.toml"), Path("catalog.toml"))
-PATTERN = re.compile(r'^(version\s*=\s*)"(\d+)\.(\d+)\.(\d+)"$', re.MULTILINE)
+BUMP_KINDS = ("major", "minor", "patch")
 
-if BUMP not in ("major", "minor", "patch"):
-    raise SystemExit(f"unknown bump: {BUMP}")
+# The version line the bump rewrites; nothing else in either file is touched.
+VERSION_LINE = re.compile(r'^(version\s*=\s*)"(\d+)\.(\d+)\.(\d+)"$', re.MULTILINE)
 
-matches = {path: PATTERN.search(path.read_text()) for path in FILES}
-if any(match is None for match in matches.values()):
-    raise SystemExit("version line not found in Cargo.toml or catalog.toml")
 
-versions = {(m.group(2), m.group(3), m.group(4)) for m in matches.values() if m}
-if len(versions) != 1:
-    raise SystemExit("Cargo.toml and catalog.toml versions differ")
+def read_version(path):
+    """Return the `(major, minor, patch)` triple on `path`, or None if absent."""
+    match = VERSION_LINE.search(path.read_text())
+    if match is None:
+        return None
+    return tuple(int(part) for part in match.groups()[1:])
 
-major, minor, patch = (int(part) for part in versions.pop())
-if BUMP == "major":
-    major, minor, patch = major + 1, 0, 0
-elif BUMP == "minor":
-    minor, patch = minor + 1, 0
-else:
-    patch += 1
 
-new = f"{major}.{minor}.{patch}"
-for path in FILES:
-    path.write_text(PATTERN.sub(lambda m: f'{m.group(1)}"{new}"', path.read_text(), count=1))
+def bumped(version, kind):
+    """Return `version` raised by one `major`, `minor`, or `patch` step."""
+    major, minor, patch = version
+    if kind == "major":
+        return major + 1, 0, 0
+    if kind == "minor":
+        return major, minor + 1, 0
+    return major, minor, patch + 1
 
-print(new)
+
+def format_version(version):
+    """Render a version triple as `X.Y.Z`, the form both files and git tags use."""
+    return ".".join(str(part) for part in version)
+
+
+def write_version(path, version):
+    """Rewrite the version line of `path` in place, preserving the rest of it."""
+    replacement = rf'\g<1>"{format_version(version)}"'
+    path.write_text(VERSION_LINE.sub(replacement, path.read_text(), count=1))
+
+
+def main(argv):
+    if len(argv) < 2:
+        raise SystemExit(f"usage: {Path(argv[0]).name} <{'|'.join(BUMP_KINDS)}>")
+    kind = argv[1]
+    if kind not in BUMP_KINDS:
+        raise SystemExit(f"unknown bump: {kind}")
+
+    versions = {path: read_version(path) for path in FILES}
+    if any(version is None for version in versions.values()):
+        raise SystemExit("version line not found in Cargo.toml or catalog.toml")
+    if len(set(versions.values())) != 1:
+        raise SystemExit("Cargo.toml and catalog.toml versions differ")
+
+    version = bumped(versions[FILES[0]], kind)
+    for path in FILES:
+        write_version(path, version)
+    print(format_version(version))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

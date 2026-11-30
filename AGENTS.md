@@ -8,9 +8,12 @@ CI treats every change to a source or workflow file as a code change and fails t
 
 Noctalia plugin written in Rust with
 [noctalia-rs](https://github.com/lumi673/noctalia-rs). The crate at the
-repository root builds the `banki-helper` binary: `src/main.rs` wires the
-plugin and its events, `src/ranki.rs` runs and parses `ranki stats`, and
-`src/render.rs` builds the bar ops. `noctalia.toml` is the source of truth for
+repository root builds the `banki-helper` binary. Each module owns one thing:
+`src/main.rs` is the entry point, the translation table, and the event handler,
+`src/ranki.rs` parses `ranki stats`, `src/state.rs` caches the last result,
+`src/render.rs` builds the bar ops, and `src/sync.rs` holds the mutex helper the
+two process-wide caches share. Tests sit beside the code they cover, with the
+crate-root tests in `src/tests.rs`. `noctalia.toml` is the source of truth for
 metadata, settings, and the widget entry. `banki/` is the generated plugin
 directory and is committed, including the static helper binary.
 
