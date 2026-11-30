@@ -26,16 +26,20 @@ VERSION_LINE = re.compile(r'^(version\s*=\s*)"(\d+)\.(\d+)\.(\d+)"$', re.MULTILI
 
 
 def read_version(path):
-    """Return the `(major, minor, patch)` triple on `path`, or None if absent."""
+    """Return the `(major, minor, patch)` parts of `path`, or None if absent.
+
+    The parts stay as written, so two files differing only in leading zeroes
+    count as disagreeing.
+    """
     match = VERSION_LINE.search(path.read_text())
     if match is None:
         return None
-    return tuple(int(part) for part in match.groups()[1:])
+    return match.groups()[1:]
 
 
 def bumped(version, kind):
     """Return `version` raised by one `major`, `minor`, or `patch` step."""
-    major, minor, patch = version
+    major, minor, patch = (int(part) for part in version)
     if kind == "major":
         return major + 1, 0, 0
     if kind == "minor":

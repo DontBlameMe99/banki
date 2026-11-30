@@ -48,6 +48,10 @@ DEFAULTS = {
 }
 
 MISSING = object()
+# Marks a manifest the catalog has no single entry for, which is distinct
+# from a plugin whose id is absent. The caller must not treat an absent id
+# as an uncatalogued entry, or it reports the same plugin twice.
+NOT_CATALOGUED = object()
 
 
 def load(path):
@@ -82,14 +86,18 @@ def field_error(manifest, manifest_path, entry, field):
 def manifest_errors(indexed, manifest_path):
     """Return `(errors, catalogued_id)` for one manifest.
 
-    `catalogued_id` is None when the catalog has no single entry for the plugin,
-    which is itself an error: the caller uses it to spot orphan catalog entries.
+    `catalogued_id` is `NOT_CATALOGUED` when the catalog has no single entry
+    for the plugin, which is itself an error: the caller uses it to spot orphan
+    catalog entries.
     """
     manifest = load(manifest_path)
     plugin_id = manifest.get("id")
     matches = indexed.get(plugin_id, [])
     if len(matches) != 1:
-        return [f"catalog.toml has {len(matches)} entries for {plugin_id!r}"], None
+        return (
+            [f"catalog.toml has {len(matches)} entries for {plugin_id!r}"],
+            NOT_CATALOGUED,
+        )
 
     entry = matches[0]
     errors = []
@@ -120,7 +128,7 @@ def main(root):
     for manifest_path in manifests:
         manifest_problems, plugin_id = manifest_errors(indexed, manifest_path)
         errors.extend(manifest_problems)
-        if plugin_id is not None:
+        if plugin_id is not NOT_CATALOGUED:
             catalogued.add(plugin_id)
 
     for plugin_id in indexed:
