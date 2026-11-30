@@ -90,10 +90,8 @@ impl Settings {
 
 /// Palette values the bar children render with.
 ///
-/// `label` is either a role name or a hex fill, and both are valid `color`
-/// props: a role name is resolved by the host at draw time, a hex is drawn as
-/// written. Keeping one field confines that choice to `Colors::read` and spares
-/// the node builders a role-or-hex type.
+/// `label` is either a role name or a hex fill; a role name is resolved by the
+/// host at draw time and a hex is drawn as written.
 struct Colors {
     label: &'static str,
     icon: String,
@@ -207,21 +205,14 @@ impl Render<'_> {
     /// Placeholder label before the first successful sample. An error still
     /// reaches the tooltip, so a failure before any count is not silent.
     fn waiting(&self, error: Option<&str>) -> Vec<Op> {
-        vec![
-            Op::BarVisible { visible: true },
-            Op::BarRender {
-                tree: container(
-                    self.ctx,
-                    vec![
-                        image(&self.colors.icon),
-                        ui::label(json!({ "text": PLACEHOLDER })),
-                    ],
-                ),
-            },
-            Op::BarTooltip {
-                value: self.tooltip(None, error),
-            },
-        ]
+        let tree = container(
+            self.ctx,
+            vec![
+                image(&self.colors.icon),
+                ui::label(json!({ "text": PLACEHOLDER })),
+            ],
+        );
+        frame(tree, self.tooltip(None, error))
     }
 
     /// The due count, with the icon and the label each hidden on request.
@@ -237,43 +228,31 @@ impl Render<'_> {
             })));
         }
 
-        vec![
-            Op::BarVisible { visible: true },
-            Op::BarRender {
-                tree: container(self.ctx, children),
-            },
-            Op::BarTooltip {
-                value: self.tooltip(Some(stats), error),
-            },
-        ]
+        frame(
+            container(self.ctx, children),
+            self.tooltip(Some(stats), error),
+        )
     }
 
     /// The all-clear glyph, shown while the bar is not hidden on completion.
     fn complete(&self, stats: &Stats, error: Option<&str>) -> Vec<Op> {
-        vec![
-            Op::BarVisible { visible: true },
-            Op::BarRender {
-                tree: container(
-                    self.ctx,
-                    vec![ui::node(
-                        "glyph",
-                        json!({
-                            "name": CHECK_GLYPH,
-                            "size": CHECK_SIZE,
-                            "color": SUCCESS,
-                        }),
-                        Vec::new(),
-                    )],
-                ),
-            },
-            Op::BarTooltip {
-                value: self.tooltip(Some(stats), error),
-            },
-        ]
+        let tree = container(
+            self.ctx,
+            vec![ui::node(
+                "glyph",
+                json!({
+                    "name": CHECK_GLYPH,
+                    "size": CHECK_SIZE,
+                    "color": SUCCESS,
+                }),
+                Vec::new(),
+            )],
+        );
+        frame(tree, self.tooltip(Some(stats), error))
     }
 
     /// Row list for the tooltip, or the single waiting line when there is
-    /// nothing to report. Rows stay in the order reviews, learning, new, error.
+    /// nothing to report.
     fn tooltip(&self, stats: Option<&Stats>, error: Option<&str>) -> Value {
         let mut rows = Vec::new();
         if let Some(counts) = stats {
@@ -295,6 +274,16 @@ impl Render<'_> {
                 .collect(),
         )
     }
+}
+
+/// The ops every visible refresh emits: the bar shows `tree`, the tooltip
+/// shows `tooltip`.
+fn frame(tree: UiNode, tooltip: Value) -> Vec<Op> {
+    vec![
+        Op::BarVisible { visible: true },
+        Op::BarRender { tree },
+        Op::BarTooltip { value: tooltip },
+    ]
 }
 
 /// No widget at all: invisible, with the tooltip cleared.

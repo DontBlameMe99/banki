@@ -54,80 +54,78 @@ HELPER_EMIT_ARGS = ("emit", PLUGIN_DIR, "banki-helper")
 NOLINT_HEADER = "--!nolint FunctionUnused"
 
 # The sampling timer, shell-setting watcher, and interval reader the entry owns.
-SAMPLE_TIMER_LUAU = (
-    "local sampling = false\n"
-    "local refreshQueued = false\n"
-    "local function sample(force)\n"
-    "  if sampling then\n"
-    "    refreshQueued = refreshQueued or force\n"
-    "    return\n"
-    "  end\n"
-    "  sampling = true\n"
-    "  local function done(fields)\n"
-    "    sampling = false\n"
-    "    fields.event = \"sample\"\n"
-    "    bridge.call(\"ipc\", fields)\n"
-    "    if refreshQueued then\n"
-    "      refreshQueued = false\n"
-    "      sample(true)\n"
-    "    end\n"
-    "  end\n"
-    "  if not noctalia.commandExists(\"ranki\") then\n"
-    "    done({ error = \"ranki is not installed or not on PATH\" })\n"
-    "    return\n"
-    "  end\n"
-    "  local started = noctalia.runAsync({ \"ranki\", \"stats\" }, function(result)\n"
-    "    done({\n"
-    "      stdout = result.stdout,\n"
-    "      stderr = result.stderr,\n"
-    "      exit_code = result.exitCode,\n"
-    "      timed_out = result.timedOut,\n"
-    "      stdout_truncated = result.stdoutTruncated,\n"
-    "    })\n"
-    "  end, 60000)\n"
-    "  if not started then\n"
-    "    done({ error = \"could not run ranki stats\" })\n"
-    "  end\n"
-    "end\n"
-    "local function watchShellSettings()\n"
-    "  for _, path in ipairs({\n"
-    '    "shell.time_format",\n'
-    '    "shell.date_format",\n'
-    '    "shell.offline_mode",\n'
-    '    "shell.corner_radius_scale",\n'
-    '    "shell.show_close_buttons",\n'
-    '    "bar",\n'
-    '    "bar.order",\n'
-    '    "widget",\n'
-    '    "desktop_widgets",\n'
-    '    "theme.source",\n'
-    '    "theme.builtin",\n'
-    '    "theme.community_palette",\n'
-    '    "theme.custom_palette",\n'
-    '    "theme.wallpaper_scheme",\n'
-    '    "theme.pure_black_dark",\n'
-    "  }) do\n"
-    "    noctalia.getSetting(path)\n"
-    "  end\n"
-    "end\n"
-    "watchShellSettings()\n"
-    "local function refreshInterval()\n"
-    '  local seconds = tonumber(noctalia.getConfig("refresh_seconds")) or 600\n'
-    "  noctalia.setUpdateInterval(math.max(seconds, 5) * 1000)\n"
-    "end\n"
-    "refreshInterval()"
-)
+SAMPLE_TIMER_LUAU = """\
+local sampling = false
+local refreshQueued = false
+local function sample(force)
+  if sampling then
+    refreshQueued = refreshQueued or force
+    return
+  end
+  sampling = true
+  local function done(fields)
+    sampling = false
+    fields.event = "sample"
+    bridge.call("ipc", fields)
+    if refreshQueued then
+      refreshQueued = false
+      sample(true)
+    end
+  end
+  if not noctalia.commandExists("ranki") then
+    done({ error = "ranki is not installed or not on PATH" })
+    return
+  end
+  local started = noctalia.runAsync({ "ranki", "stats" }, function(result)
+    done({
+      stdout = result.stdout,
+      stderr = result.stderr,
+      exit_code = result.exitCode,
+      timed_out = result.timedOut,
+      stdout_truncated = result.stdoutTruncated,
+    })
+  end, 60000)
+  if not started then
+    done({ error = "could not run ranki stats" })
+  end
+end
+local function watchShellSettings()
+  for _, path in ipairs({
+    "shell.time_format",
+    "shell.date_format",
+    "shell.offline_mode",
+    "shell.corner_radius_scale",
+    "shell.show_close_buttons",
+    "bar",
+    "bar.order",
+    "widget",
+    "desktop_widgets",
+    "theme.source",
+    "theme.builtin",
+    "theme.community_palette",
+    "theme.custom_palette",
+    "theme.wallpaper_scheme",
+    "theme.pure_black_dark",
+  }) do
+    noctalia.getSetting(path)
+  end
+end
+watchShellSettings()
+local function refreshInterval()
+  local seconds = tonumber(noctalia.getConfig("refresh_seconds")) or 600
+  noctalia.setUpdateInterval(math.max(seconds, 5) * 1000)
+end
+refreshInterval()"""
 
 # What the entry renders before the first helper response arrives.
-WAITING_RENDER_LUAU = (
-    "local waiting = barWidget.isVertical() and ui.column or ui.row\n"
-    "barWidget.setVisible(true)\n"
-    'barWidget.render(waiting({ gap = 6, align = "center", justify = "center" }, {\n'
-    '  ui.image({ path = "assets/anki.svg", width = 16, height = 16, fit = "contain" }),\n'
-    '  ui.label({ text = "..." }),\n'
-    "}))\n"
-    'barWidget.setTooltip(noctalia.tr("tooltip.waiting"))'
-)
+WAITING_RENDER_LUAU = """\
+local waiting = barWidget.isVertical() and ui.column or ui.row
+barWidget.setVisible(true)
+barWidget.render(waiting({ gap = 6, align = "center", justify = "center" }, {
+  ui.image({ path = "assets/anki.svg", width = 16, height = 16, fit = "contain" }),
+  ui.label({ text = "..." }),
+}))
+barWidget.setTooltip(noctalia.tr("tooltip.waiting"))"""
 
 # The generated one-liners the entry shim replaces, and their replacements.
 RENDER_ON_LOAD = 'bridge.call("render", { source = "load" })'
@@ -136,22 +134,20 @@ ON_QUERY_CALLBACK = "function onQuery(text) bridge.query(text) end\n"
 IPC_CALLBACK = (
     'function onIpc(event, payload) bridge.call("ipc", { event = event, payload = payload }) end'
 )
-IPC_ROUTER_LUAU = (
-    "function onIpc(event, payload)\n"
-    '  if event == "refresh" then\n'
-    "    sample(true)\n"
-    "  else\n"
-    '    bridge.call("ipc", { event = event, payload = payload })\n'
-    "  end\n"
-    "end"
-)
+IPC_ROUTER_LUAU = """\
+function onIpc(event, payload)
+  if event == "refresh" then
+    sample(true)
+  else
+    bridge.call("ipc", { event = event, payload = payload })
+  end
+end"""
 CONFIG_CHANGED_CALLBACK = 'function onConfigChanged() bridge.call("config_changed") end'
-CONFIG_CHANGED_LUAU = (
-    "function onConfigChanged()\n"
-    "  refreshInterval()\n"
-    '  bridge.call("config_changed")\n'
-    "end"
-)
+CONFIG_CHANGED_LUAU = """\
+function onConfigChanged()
+  refreshInterval()
+  bridge.call("config_changed")
+end"""
 RIGHT_CLICK_CALLBACK = 'function onRightClick() bridge.call("right_click") end'
 
 # Events whose generated callback is a bare forwarding one-liner. Nothing in the

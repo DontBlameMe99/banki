@@ -8,8 +8,7 @@
 //! into bar ops.
 //!
 //! The generated `plugin()` refers to `dispatch` by bare name, so the handler
-//! has to stay at the crate root; moving it into a submodule needs a matching
-//! crate-root `use` to keep the generated code compiling.
+//! has to stay at the crate root.
 
 mod ranki;
 mod render;
@@ -48,7 +47,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
         "settings.follow_accent.description",
         "Tints the icon and number from the palette. Off uses the bundled icon color.",
     ),
-    // Tooltip rows: three counts plus the two status messages.
+    // Tooltip rows.
     ("tooltip.reviews", "Reviews due now"),
     ("tooltip.learning", "Learning due now"),
     ("tooltip.new", "New due now"),
@@ -109,12 +108,11 @@ fn sampled(ctx: &Context) -> Vec<Op> {
 fn parse_sample(ctx: &Context) -> ranki::Result<ranki::Stats> {
     let stdout = ctx.payload_bytes("stdout").unwrap_or_default();
     let stderr = ctx.payload_str("stderr").unwrap_or_default();
-    let payload = Payload::new(&ctx.payload);
     // A timeout wins over truncation: a process we killed has no trustworthy
     // output either way.
-    let status = if payload.bool_or("timed_out", false) {
+    let status = if bool_or(&ctx.payload, "timed_out", false) {
         ranki::Status::TimedOut
-    } else if payload.bool_or("stdout_truncated", false) {
+    } else if bool_or(&ctx.payload, "stdout_truncated", false) {
         ranki::Status::Truncated
     } else {
         ranki::Status::Complete
@@ -123,27 +121,18 @@ fn parse_sample(ctx: &Context) -> ranki::Result<ranki::Stats> {
         stdout: &stdout,
         stderr: &stderr,
         // The runner reports -1 when it never collected an exit code.
-        exit_code: payload.i64_or("exit_code", -1),
+        exit_code: i64_or(&ctx.payload, "exit_code", -1),
         status,
     })
 }
 
-/// Typed reads from an ipc payload, which is JSON the runner builds. The
-/// wrapper is a single reference, so it is `Copy` and the read methods take it
-/// by value.
-#[derive(Clone, Copy)]
-struct Payload<'a>(&'a Value);
+/// A boolean field of an ipc payload, or `default` when the runner omits it.
+fn bool_or(payload: &Value, key: &str, default: bool) -> bool {
+    payload.get(key).and_then(Value::as_bool).unwrap_or(default)
+}
 
-impl<'a> Payload<'a> {
-    const fn new(payload: &'a Value) -> Self {
-        Self(payload)
-    }
-
-    fn bool_or(self, key: &str, default: bool) -> bool {
-        self.0.get(key).and_then(Value::as_bool).unwrap_or(default)
-    }
-
-    fn i64_or(self, key: &str, default: i64) -> i64 {
-        self.0.get(key).and_then(Value::as_i64).unwrap_or(default)
-    }
+/// An integer field of an ipc payload, or `default` when it is absent or is
+/// not an integer.
+fn i64_or(payload: &Value, key: &str, default: i64) -> i64 {
+    payload.get(key).and_then(Value::as_i64).unwrap_or(default)
 }

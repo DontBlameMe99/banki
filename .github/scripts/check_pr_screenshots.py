@@ -46,10 +46,10 @@ BLOCKQUOTE = re.compile(r"^[ \t]*(?:>[ \t]?)+")
 QUOTE_PREFIX = re.compile(r"^([ \t]*(?:>[ \t]?)+)")
 LIST_ITEM = re.compile(r"^( *)(?:[-*+]|\d+[.)])[ \t]+")
 MARKDOWN_IMAGE = re.compile(
-    r"""!\[[^\]]*\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)"""
+    r"""!\[[^\]]*\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)"""
 )
 HTML_IMAGE = re.compile(
-    r"<img\b[^>]*?(?<![\w-])src\s*=\s*(?:\"([^\"]+)\"|'([^']+)'|([^\s>]+))",
+    r"<img\b[^>]*?(?<![\w-])src\s*=\s*(?:\"([^\"]+)\"|'([^']+)|([^\s>]+))",
     re.IGNORECASE,
 )
 REFERENCE_IMAGE = re.compile(r"!\[([^\]]*)\]\[([^\]]*)\]")
@@ -86,13 +86,6 @@ def rendered_matches(pattern, body):
 def leading_spaces(text):
     """Width of `text`'s leading spaces; tabs are not counted here."""
     return len(text) - len(text.lstrip(" "))
-
-
-def content_indent(content):
-    """Indent width of a paragraph line, with one leading tab worth four."""
-    if content.startswith("\t"):
-        return 4
-    return leading_spaces(content)
 
 
 class Fence:
@@ -178,7 +171,8 @@ def visible_lines(body):
             list_indent = None
             kept.append(content)
             continue
-        indent = content_indent(content)
+        # One leading tab is worth four spaces, as CommonMark counts it.
+        indent = 4 if content.startswith("\t") else leading_spaces(content)
         if list_indent is not None and indent >= list_indent + 4:
             continue
         if indent >= 4 and not paragraph and list_indent is None:

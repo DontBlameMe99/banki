@@ -1,8 +1,7 @@
 //! Shared locking helper for the module-level caches.
 //!
-//! The caches live in statics, so a poisoned lock carries recoverable data
-//! rather than a bug worth propagating: the helpers rebuild what they need on
-//! the next event.
+//! The caches hold snapshots that the next event rebuilds, so a poisoned lock
+//! carries recoverable data rather than a bug worth propagating.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
