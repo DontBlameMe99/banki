@@ -22,8 +22,6 @@ max = 1195
 [[widget]]
 id = "banki"
 entry = "bar.luau"
-[widget.actions]
-left = "exec ranki"
 
   [[widget.setting]]
 key = "hide_icon"
