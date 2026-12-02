@@ -13,8 +13,8 @@ generated, committed plugin in place. Three shims then edit the generated Luau:
   2. `patch_entry` rewrites the widget entry `banki/bar.luau`: it gives the
      entry the ranki sampling timer (so a failed first helper response cannot
      strand it), queues overlapping refreshes instead of dropping them, reads
-     the shell settings it depends on, and turns a right click into a plugin
-     refresh.
+     the shell settings it depends on, opens ranki on a left click, and turns a
+     right click into a plugin refresh.
   3. `patch_bridge` rewrites `banki/lib/bridge.luau`: retired color roles and
      setting paths, plus a cache key built from data the official validator
      rejects, are dropped so `validate-plugins` and `luau-lsp` pass.
@@ -148,12 +148,21 @@ function onConfigChanged()
   refreshInterval()
   bridge.call("config_changed")
 end"""
+LEFT_CLICK_CALLBACK = 'function onClick() bridge.call("click") end'
 RIGHT_CLICK_CALLBACK = 'function onRightClick() bridge.call("right_click") end'
+# Left click opens ranki's own window, the command its desktop entry runs. ranki
+# stays resolved through PATH, and a missing one makes the click do nothing.
+LEFT_CLICK_LUAU = """\
+function onClick()
+  if noctalia.commandExists("ranki") then
+    noctalia.runAsync({ "ranki", "gui" })
+  end
+end"""
 
 # Events whose generated callback is a bare forwarding one-liner. Nothing in the
 # widget sets them, so they are removed; each must match exactly once.
 UNUSED_CALLBACK_EVENTS = (
-    "click", "middle_click", "double_click",
+    "middle_click", "double_click",
     "outputs_changed", "enable", "disable",
     "suspend", "resume", "refresh", "close", "close_clicked",
     "refresh_clicked", "settings_clicked", "open_settings", "close_panel",
@@ -304,6 +313,12 @@ def patch_entry(path, entry_id):
         CONFIG_CHANGED_CALLBACK,
         CONFIG_CHANGED_LUAU,
         "generated entry no longer has onConfigChanged",
+    )
+    text = replace_once(
+        text,
+        LEFT_CLICK_CALLBACK,
+        LEFT_CLICK_LUAU,
+        "generated entry no longer has onClick",
     )
     text = replace_once(
         text,

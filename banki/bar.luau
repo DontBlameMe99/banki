@@ -65,6 +65,11 @@ local function refreshInterval()
 end
 refreshInterval()
 
+function onClick()
+  if noctalia.commandExists("ranki") then
+    noctalia.runAsync({ "ranki", "gui" })
+  end
+end
 function onRightClick()
   noctalia.runAsync({ "noctalia", "msg", "plugin", "dontblameme/banki:banki", "all", "refresh" })
 end
