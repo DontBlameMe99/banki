@@ -1,0 +1,2 @@
+#!/bin/sh
+printf 'new=1 learning=2 review=3 total=10\n'
