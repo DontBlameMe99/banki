@@ -9,7 +9,7 @@ use std::env;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{self, Command};
 
 const SUCCESS: &str =
     "#!/bin/sh\nprintf '%s\\n' 'new=1 learning=2 review=3 total=10'\n";
@@ -22,13 +22,13 @@ fn run(name: &str, stub: Option<&str>) {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bin");
     let fixture_text = fixture.to_string_lossy().into_owned();
     let base = env::var("PATH").unwrap_or_default();
-    let base = base
+    let path_base = base
         .split(':')
         .filter(|part| *part != fixture_text.as_str())
         .collect::<Vec<_>>()
         .join(":");
-    let dir = env::temp_dir()
-        .join(format!("banki-parity-{}-{name}", std::process::id()));
+    let dir =
+        env::temp_dir().join(format!("banki-parity-{}-{name}", process::id()));
     let _ = fs::remove_dir_all(&dir);
     let created = fs::create_dir_all(&dir).is_ok();
     assert!(created, "could not create the parity bin directory");
@@ -41,9 +41,9 @@ fn run(name: &str, stub: Option<&str>) {
             permissions.set_mode(0o755);
             let _ = fs::set_permissions(&binary, permissions);
         }
-        format!("{}:{base}", dir.display())
+        format!("{}:{path_base}", dir.display())
     } else {
-        base
+        path_base
     };
     let scenario = format!("scenarios/{name}.json");
     let out = format!("target/parity/{name}");
