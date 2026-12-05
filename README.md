@@ -46,6 +46,22 @@ API documentation and [AGENTS.md](AGENTS.md) for the checks.
 See [docs/upgrading-noctalia-rs.md](docs/upgrading-noctalia-rs.md) for the
 dependency and release flow.
 
+## Parity
+
+`scenarios/banki.json` runs the emitted `banki/` plugin against the real
+Noctalia shell on a private headless Umbriel compositor. The test uses the stub
+`ranki` in `tests/fixtures/bin` and captures the real bar with `grim`.
+
+```sh
+cargo install --git https://github.com/dontblameme99/noctalia-rs \
+  --branch feat/headless-plugin-harness noctalia-rs-harness
+cargo test --test parity -- --ignored --nocapture
+```
+
+The test is ignored by default because it needs `umbriel`, `noctalia`, `grim`,
+and `dbus-run-session` on `PATH`. The `Parity` workflow runs it on a self-hosted
+runner with those commands.
+
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).

@@ -1,0 +1,6 @@
+#!/bin/sh
+if [ "${BANKI_RANKI_FAIL:-0}" = "1" ]; then
+  printf '%s\n' "${BANKI_RANKI_STDERR:-boom}" >&2
+  exit "${BANKI_RANKI_EXIT:-1}"
+fi
+printf '%s\n' "${BANKI_RANKI_STDOUT:-new=1 learning=2 review=3 total=10}"
