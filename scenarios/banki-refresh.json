@@ -1,6 +1,10 @@
 {
   "plugin": "./banki",
   "plugin_id": "dontblameme/banki",
+  "bounds": {
+    "timeout_ms": 30000,
+    "max_wait_ms": 15000
+  },
   "bar": {
     "name": "default",
     "start": [],
@@ -32,6 +36,12 @@
     },
     {
       "wait": 7000
+    },
+    {
+      "expect": {
+        "file": "ranki.log",
+        "equals": "stats\nstats\nstats"
+      }
     },
     {
       "shot": "shown"

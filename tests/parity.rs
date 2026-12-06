@@ -2,25 +2,35 @@
 //!
 //! This starts a private headless Umbriel compositor and the real Noctalia
 //! shell, installs `banki/`, runs the widget against a stub `ranki`, and
-//! captures the real bar. It is ignored by default because it needs the host
-//! commands on `PATH` and a Linux Wayland host.
+//! captures the real bar. Every scenario declares its own bounds and checks
+//! its own end goal against raw data, so this test only owns the suite budget
+//! and the status of each run. It is ignored by default because it needs the
+//! host commands on `PATH` and a Linux Wayland host.
 
 use std::env;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{self, Command};
+use std::time::{Duration, Instant};
 
-const SUCCESS: &str =
-    "#!/bin/sh\nprintf '%s\\n' 'new=1 learning=2 review=3 total=10'\n";
-const CLEAR: &str =
-    "#!/bin/sh\nprintf '%s\\n' 'new=0 learning=0 review=0 total=10'\n";
-const ERROR: &str = "#!/bin/sh\nprintf '%s\\n' 'ranki exploded' >&2\nexit 1\n";
-const GARBAGE: &str = "#!/bin/sh\nprintf '%s\\n' 'not a stats line'\n";
-const EMPTY_ERROR: &str = "#!/bin/sh\nexit 1\n";
-const TRUNCATED: &str = "#!/bin/sh\nhead -c 2000000 /dev/zero | tr '\\0' a\n";
-const LIFECYCLE: &str = r#"#!/bin/sh
-dir=$(dirname "$0")
+const SUITE_BUDGET: Duration = Duration::from_secs(300);
+const SCENARIO_TIMEOUT_SECS: &str = "60";
+
+/// Every stub records its arguments in the plugin data directory, so the
+/// scenario can check what the widget actually asked ranki to do.
+const LOG: &str = r#"d="${XDG_STATE_HOME:-$HOME/.local/state}/noctalia/plugins/data/dontblameme/banki"
+mkdir -p "$d" 2>/dev/null
+printf '%s\n' "$*" >> "$d/ranki.log" 2>/dev/null
+"#;
+
+const SUCCESS: &str = "printf '%s\\n' 'new=1 learning=2 review=3 total=10'\n";
+const CLEAR: &str = "printf '%s\\n' 'new=0 learning=0 review=0 total=10'\n";
+const ERROR: &str = "printf '%s\\n' 'ranki exploded' >&2\nexit 1\n";
+const GARBAGE: &str = "printf '%s\\n' 'not a stats line'\n";
+const EMPTY_ERROR: &str = "exit 1\n";
+const TRUNCATED: &str = "head -c 2000000 /dev/zero | tr '\\0' a\n";
+const LIFECYCLE: &str = r#"dir=$(dirname "$0")
 n=$(cat "$dir/calls" 2>/dev/null || echo 0)
 n=$((n+1))
 echo "$n" > "$dir/calls"
@@ -30,8 +40,7 @@ case "$n" in
 *) printf '%s\n' 'new=4 learning=0 review=0 total=10' ;;
 esac
 "#;
-const REFRESH: &str = r#"#!/bin/sh
-dir=$(dirname "$0")
+const REFRESH: &str = r#"dir=$(dirname "$0")
 now=$(date +%s)
 if [ ! -f "$dir/start" ]; then echo "$now" > "$dir/start"; fi
 start=$(cat "$dir/start")
@@ -42,7 +51,7 @@ else
 fi
 "#;
 
-fn run(name: &str, stub: Option<&str>) {
+fn run(name: &str, body: Option<&str>) {
     let fixture =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bin");
     let fixture_text = fixture.to_string_lossy().into_owned();
@@ -57,9 +66,10 @@ fn run(name: &str, stub: Option<&str>) {
     let _ = fs::remove_dir_all(&dir);
     let created = fs::create_dir_all(&dir).is_ok();
     assert!(created, "could not create the parity bin directory");
-    let path = if let Some(script) = stub {
+    let path = if let Some(body) = body {
         let binary = dir.join("ranki");
-        let written = fs::write(&binary, script).is_ok();
+        let written =
+            fs::write(&binary, format!("#!/bin/sh\n{LOG}{body}")).is_ok();
         assert!(written, "could not write the ranki stub");
         if let Ok(metadata) = fs::metadata(&binary) {
             let mut permissions = metadata.permissions();
@@ -73,8 +83,17 @@ fn run(name: &str, stub: Option<&str>) {
     let scenario = format!("scenarios/{name}.json");
     let out = format!("target/parity/{name}");
     let trace = format!("target/parity/{name}.trace.json");
-    let ok = Command::new("noctalia-harness")
-        .args(["parity", &scenario, "--out", &out, "--trace", &trace])
+    let ok = Command::new("timeout")
+        .args([
+            SCENARIO_TIMEOUT_SECS,
+            "noctalia-harness",
+            "parity",
+            &scenario,
+            "--out",
+            &out,
+            "--trace",
+            &trace,
+        ])
         .env("PATH", path)
         .status()
         .is_ok_and(|status| status.success());
@@ -85,20 +104,30 @@ fn run(name: &str, stub: Option<&str>) {
 #[test]
 #[ignore = "needs umbriel, noctalia, grim, dbus-run-session, and noctalia-harness"]
 fn real_host_parity() {
-    run("banki", Some(SUCCESS));
-    run("banki-clear", Some(CLEAR));
-    run("banki-hidden", Some(CLEAR));
-    run("banki-error", Some(ERROR));
-    run("banki-waiting", None);
-    run("banki-icon-hidden", Some(SUCCESS));
-    run("banki-text-hidden", Some(SUCCESS));
-    run("banki-both-hidden", Some(SUCCESS));
-    run("banki-accent-off", Some(SUCCESS));
-    run("banki-complete-shown", Some(SUCCESS));
-    run("banki-error-hidden", Some(ERROR));
-    run("banki-lifecycle", Some(LIFECYCLE));
-    run("banki-refresh", Some(REFRESH));
-    run("banki-invalid-stdout", Some(GARBAGE));
-    run("banki-empty-stderr", Some(EMPTY_ERROR));
-    run("banki-truncated", Some(TRUNCATED));
+    let cases: [(&str, Option<&str>); 16] = [
+        ("banki", Some(SUCCESS)),
+        ("banki-clear", Some(CLEAR)),
+        ("banki-hidden", Some(CLEAR)),
+        ("banki-error", Some(ERROR)),
+        ("banki-waiting", None),
+        ("banki-icon-hidden", Some(SUCCESS)),
+        ("banki-text-hidden", Some(SUCCESS)),
+        ("banki-both-hidden", Some(SUCCESS)),
+        ("banki-accent-off", Some(SUCCESS)),
+        ("banki-complete-shown", Some(SUCCESS)),
+        ("banki-error-hidden", Some(ERROR)),
+        ("banki-lifecycle", Some(LIFECYCLE)),
+        ("banki-refresh", Some(REFRESH)),
+        ("banki-invalid-stdout", Some(GARBAGE)),
+        ("banki-empty-stderr", Some(EMPTY_ERROR)),
+        ("banki-truncated", Some(TRUNCATED)),
+    ];
+    let start = Instant::now();
+    for (name, stub) in cases {
+        assert!(
+            start.elapsed() < SUITE_BUDGET,
+            "the parity suite exceeded its budget"
+        );
+        run(name, stub);
+    }
 }
