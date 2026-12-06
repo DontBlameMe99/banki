@@ -51,6 +51,10 @@ The plugin validator and Luau LSP come from the pinned action in
 it and fails on a diff. `luau` and `luau-lsp` are not installed here, so rely on
 CI unless you install them.
 
+## Parity
+
+Test with the real host harness: `cargo test --test parity -- --ignored --nocapture`. It needs `umbriel`, `noctalia`, `grim`, `dbus-run-session`, and `noctalia-harness` on `PATH`. Screenshots land in `target/parity/`.
+
 ## API
 
 `docs/noctalia-plugins.md` links the API pages and `noctalia.d.luau`. Read them
