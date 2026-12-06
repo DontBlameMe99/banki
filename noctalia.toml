@@ -7,7 +7,8 @@ description = "Ranki due-card count for the Noctalia bar."
 tags = ["bar", "utility"]
 icon = "sparkles"
 dependencies = []
-assets = ["assets/anki.svg", "LICENSE"]
+compile = "off"
+assets = ["assets/indicator.svg", "LICENSE"]
 
 [[setting]]
 key = "refresh_seconds"

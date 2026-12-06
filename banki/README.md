@@ -4,8 +4,6 @@ Banki is a Noctalia bar widget that shows cards learnable right now. It reads
 the local `ranki` CLI, so `ranki` must be installed and available on `PATH`.
 Banki does not read an Anki collection, or contact AnkiWeb.
 
-![Banki](thumbnail.webp)
-
 ## Plugin
 
 | Field      | Value               |

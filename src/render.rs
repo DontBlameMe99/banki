@@ -18,7 +18,7 @@ use crate::ranki::Stats;
 use crate::sync::lock;
 
 /// Bundled icon, drawn untouched whenever the widget cannot be tinted.
-const ICON_SOURCE: &str = "assets/anki.svg";
+const ICON_SOURCE: &str = "assets/indicator.svg";
 /// Fill baked into `ICON_SOURCE`. It doubles as the label color when the widget
 /// does not follow the accent, so icon and label match in that mode.
 const ICON_FILL: &str = "#80C2EE";

@@ -89,7 +89,7 @@ bridge.watch_state(function() bridge.call("render", { source = "state" }) end)
 local waiting = barWidget.isVertical() and ui.column or ui.row
 barWidget.setVisible(true)
 barWidget.render(waiting({ gap = 6, align = "center", justify = "center" }, {
-  ui.image({ path = "assets/anki.svg", width = 16, height = 16, fit = "contain" }),
+  ui.image({ path = "assets/indicator.svg", width = 16, height = 16, fit = "contain" }),
   ui.label({ text = "..." }),
 }))
 barWidget.setTooltip(noctalia.tr("tooltip.waiting"))

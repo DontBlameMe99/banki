@@ -1,6 +1,6 @@
 # Banki
 
-![Banki](banki/thumbnail.webp)
+![Banki](assets/banki-thumbnail.webp)
 
 A Noctalia bar widget that reads due cards from the local `ranki` CLI. Banki
 runs `ranki stats` on each refresh and shows new, learning, and review cards.
