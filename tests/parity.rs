@@ -51,7 +51,7 @@ fn run(name: &str, scenario: &str, body: &str) {
         permissions.set_mode(0o755);
         let _ = fs::set_permissions(&binary, permissions);
     }
-    let scenario = format!("scenarios/{scenario}.json");
+    let path = format!("scenarios/{scenario}.json");
     let out = format!("target/parity/{name}");
     let trace = format!("target/parity/{name}.trace.json");
     let ok = Command::new("timeout")
@@ -59,7 +59,7 @@ fn run(name: &str, scenario: &str, body: &str) {
             SCENARIO_TIMEOUT_SECS,
             "noctalia-harness",
             "parity",
-            &scenario,
+            &path,
             "--out",
             &out,
             "--trace",
