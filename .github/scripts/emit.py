@@ -19,6 +19,10 @@ generated, committed plugin in place. Three shims then edit the generated Luau:
      setting paths, plus a cache key built from data the official validator
      rejects, are dropped so `validate-plugins` and `luau-lsp` pass.
 
+The store also requires `banki/thumbnail.webp`, its plugin card image. It is
+copied from `assets/banki-thumbnail.webp` so the README and the card share one
+source image.
+
 Each rewrite asserts that the text it expects is present exactly once, so a
 changed emitter fails loudly here instead of silently shipping an unpatched
 plugin. The Luau literals below are the shim's payload: keep them byte for byte.
@@ -50,6 +54,11 @@ BRIDGE_LUAU = f"{PLUGIN_DIR}/lib/bridge.luau"
 # installs inside PLUGIN_DIR.
 DEFAULT_HELPER = "target/release/banki-helper"
 HELPER_EMIT_ARGS = ("emit", PLUGIN_DIR, "banki-helper")
+
+# The store reads its plugin card from the plugin directory, so the README image
+# is copied there as the generated thumbnail.
+THUMBNAIL_SOURCE = "assets/banki-thumbnail.webp"
+PLUGIN_THUMBNAIL = f"{PLUGIN_DIR}/thumbnail.webp"
 
 NOLINT_HEADER = "--!nolint FunctionUnused"
 
@@ -344,12 +353,21 @@ def patch_bridge(path):
     path.write_text(before + SNAPSHOT_LUAU + AFTER_SNAPSHOT + after)
 
 
+def copy_thumbnail():
+    """Write the plugin card image the store requires from the README image."""
+    source = ROOT / THUMBNAIL_SOURCE
+    require(source.is_file(), f"missing thumbnail source {THUMBNAIL_SOURCE}")
+    (ROOT / PLUGIN_THUMBNAIL).write_bytes(source.read_bytes())
+
+
 def main(argv):
     helper = Path(argv[1]) if len(argv) > 1 else Path(DEFAULT_HELPER)
     manifest = tomllib.loads((ROOT / PLUGIN_MANIFEST).read_text())
     entry_id = f"{manifest['id']}:{manifest['widget'][0]['id']}"
 
     subprocess.run([str(ROOT / helper), *HELPER_EMIT_ARGS], check=True, cwd=ROOT)
+
+    copy_thumbnail()
 
     add_nolint_headers(ROOT)
     patch_entry(ROOT / ENTRY_LUAU, entry_id)
