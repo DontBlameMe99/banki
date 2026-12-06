@@ -1,0 +1,40 @@
+{
+  "plugin": "./banki",
+  "plugin_id": "dontblameme/banki",
+  "bar": {
+    "name": "default",
+    "start": [],
+    "center": [
+      "banki"
+    ],
+    "end": []
+  },
+  "settings": {
+    "hide_icon": false,
+    "hide_text": false,
+    "hide_on_complete": true,
+    "follow_accent": true
+  },
+  "plugin_settings": {
+    "refresh_seconds": 5
+  },
+  "settle_ms": 800,
+  "steps": [
+    {
+      "shot": "hidden"
+    },
+    {
+      "send": {
+        "entry": "banki",
+        "event": "refresh",
+        "target": "all"
+      }
+    },
+    {
+      "wait": 7000
+    },
+    {
+      "shot": "shown"
+    }
+  ]
+}

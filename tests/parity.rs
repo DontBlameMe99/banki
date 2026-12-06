@@ -16,6 +16,31 @@ const SUCCESS: &str =
 const CLEAR: &str =
     "#!/bin/sh\nprintf '%s\\n' 'new=0 learning=0 review=0 total=10'\n";
 const ERROR: &str = "#!/bin/sh\nprintf '%s\\n' 'ranki exploded' >&2\nexit 1\n";
+const GARBAGE: &str = "#!/bin/sh\nprintf '%s\\n' 'not a stats line'\n";
+const EMPTY_ERROR: &str = "#!/bin/sh\nexit 1\n";
+const TRUNCATED: &str = "#!/bin/sh\nhead -c 2000000 /dev/zero | tr '\\0' a\n";
+const LIFECYCLE: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+n=$(cat "$dir/calls" 2>/dev/null || echo 0)
+n=$((n+1))
+echo "$n" > "$dir/calls"
+case "$n" in
+1) printf '%s\n' 'new=1 learning=2 review=3 total=10' ;;
+2) printf '%s\n' 'ranki exploded' >&2; exit 1 ;;
+*) printf '%s\n' 'new=4 learning=0 review=0 total=10' ;;
+esac
+"#;
+const REFRESH: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+now=$(date +%s)
+if [ ! -f "$dir/start" ]; then echo "$now" > "$dir/start"; fi
+start=$(cat "$dir/start")
+if [ $((now - start)) -ge 4 ]; then
+  printf '%s\n' 'new=5 learning=0 review=0 total=10'
+else
+  printf '%s\n' 'new=0 learning=0 review=0 total=10'
+fi
+"#;
 
 fn run(name: &str, stub: Option<&str>) {
     let fixture =
@@ -65,4 +90,15 @@ fn real_host_parity() {
     run("banki-hidden", Some(CLEAR));
     run("banki-error", Some(ERROR));
     run("banki-waiting", None);
+    run("banki-icon-hidden", Some(SUCCESS));
+    run("banki-text-hidden", Some(SUCCESS));
+    run("banki-both-hidden", Some(SUCCESS));
+    run("banki-accent-off", Some(SUCCESS));
+    run("banki-complete-shown", Some(SUCCESS));
+    run("banki-error-hidden", Some(ERROR));
+    run("banki-lifecycle", Some(LIFECYCLE));
+    run("banki-refresh", Some(REFRESH));
+    run("banki-invalid-stdout", Some(GARBAGE));
+    run("banki-empty-stderr", Some(EMPTY_ERROR));
+    run("banki-truncated", Some(TRUNCATED));
 }
