@@ -1,0 +1,68 @@
+{
+  "plugin": "./banki",
+  "plugin_id": "dontblameme/banki",
+  "bounds": {
+    "timeout_ms": 30000,
+    "max_wait_ms": 15000
+  },
+  "bar": {
+    "name": "default",
+    "start": [],
+    "center": [
+      "banki"
+    ],
+    "end": []
+  },
+  "settings": {
+    "hide_icon": false,
+    "hide_text": false,
+    "hide_on_complete": false,
+    "follow_accent": true
+  },
+  "plugin_settings": {
+    "refresh_seconds": 600
+  },
+  "steps": [
+    {
+      "shot": "success"
+    },
+    {
+      "send": {
+        "entry": "banki",
+        "event": "refresh",
+        "target": "all"
+      }
+    },
+    {
+      "wait": 1500
+    },
+    {
+      "expect": {
+        "file": "ranki.log",
+        "equals": "stats\nstats"
+      }
+    },
+    {
+      "shot": "error"
+    },
+    {
+      "send": {
+        "entry": "banki",
+        "event": "refresh",
+        "target": "all"
+      }
+    },
+    {
+      "wait": 1500
+    },
+    {
+      "expect": {
+        "file": "ranki.log",
+        "equals": "stats\nstats\nstats"
+      }
+    },
+    {
+      "shot": "recovered"
+    }
+  ]
+}

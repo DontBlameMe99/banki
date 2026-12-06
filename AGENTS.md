@@ -4,7 +4,7 @@
 
 Any pull request that changes code must show the result. When the change is visible, embed two images in the PR description: a **Before** screenshot and an **After** screenshot. Label both images so reviewers know which is which.
 
-CI treats every change to a source or workflow file as a code change and fails the PR when the description has fewer than two embedded images. Documentation-only PRs are exempt.
+A source or workflow change needs at least two embedded images in the PR description. Documentation-only PRs are exempt.
 
 Noctalia plugin written in Rust with
 [noctalia-rs](https://github.com/lumi673/noctalia-rs). The crate at the
@@ -26,30 +26,36 @@ mv -f target/x86_64-unknown-linux-musl/release/banki-helper banki/banki-helper
 ```
 
 Keep the prebuilt helper static. `cargo build --target x86_64-unknown-linux-musl`
-needs the musl toolchain and target; CI and the release workflow install them.
+needs the musl toolchain and target.
 The move must be atomic so a running helper is not replaced in place.
-
-## Checks
-
-CI runs these:
-
-```sh
-cargo fmt --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-python3 .github/scripts/check-catalog.py
-python3 /path/to/validate-plugins.py --profile community --root .
-luau-lsp analyze --definitions=/path/to/noctalia.d.luau --ignore 'banki/lib/bridge.luau' banki
-```
 
 `emit.py` runs the library emitter, then adds the old `--!nolint FunctionUnused`
 header and drops the retired color roles the validator rejects from the generated
 bridge. Keep those edits in that script, not in `banki/`.
 
-The plugin validator and Luau LSP come from the pinned action in
-`.github/workflows/ci.yml`. `banki/` must match a fresh `emit`; CI regenerates
-it and fails on a diff. `luau` and `luau-lsp` are not installed here, so rely on
-CI unless you install them.
+`banki/` must match a fresh `emit`. `luau` and `luau-lsp` are not installed
+here.
+
+## Parity
+
+Scenarios drive the real shell on a private headless compositor. Write one
+under `target/` for the behavior you are checking, run it, and delete it when
+done. A few committed scenarios cover the main paths.
+
+A scenario is JSON steps: `send`, `wait`, `settle`, `shot`, `panel_open`,
+`panel_close`, and `expect`. It declares its bounds, `timeout_ms` for the steps
+and `max_wait_ms` for their total waits, and at least one `expect`, which checks
+raw data: `run` reads a command's stdout, such as `noctalia msg status`, and
+`file` reads a plugin data file. `equals`, `contains`, or `json` compares it.
+The harness rejects a scenario without bounds or without an `expect` step.
+`noctalia-harness init <plugin-dir>` writes a starter and
+`noctalia-harness schema` prints the step schema. Run it with:
+
+```sh
+noctalia-harness parity my-scenario.json --out target/parity/my-case --trace target/parity/my-case.trace.json
+```
+
+The trace is the JSON result. `shot` steps are the only thing that writes PNG files, so omit them for behavior-only runs and add them for PR images. Each run is a fresh private shell. It needs `umbriel`, `noctalia`, `grim`, `dbus-run-session`, and `noctalia-harness` on `PATH`.
 
 ## API
 
