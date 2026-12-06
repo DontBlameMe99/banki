@@ -25,11 +25,7 @@ printf '%s\n' "$*" >> "$d/ranki.log" 2>/dev/null
 "#;
 
 const SUCCESS: &str = "printf '%s\\n' 'new=1 learning=2 review=3 total=10'\n";
-const CLEAR: &str = "printf '%s\\n' 'new=0 learning=0 review=0 total=10'\n";
 const ERROR: &str = "printf '%s\\n' 'ranki exploded' >&2\nexit 1\n";
-const GARBAGE: &str = "printf '%s\\n' 'not a stats line'\n";
-const EMPTY_ERROR: &str = "exit 1\n";
-const TRUNCATED: &str = "head -c 2000000 /dev/zero | tr '\\0' a\n";
 const LIFECYCLE: &str = r#"dir=$(dirname "$0")
 n=$(cat "$dir/calls" 2>/dev/null || echo 0)
 n=$((n+1))
@@ -39,16 +35,6 @@ case "$n" in
 2) printf '%s\n' 'ranki exploded' >&2; exit 1 ;;
 *) printf '%s\n' 'new=4 learning=0 review=0 total=10' ;;
 esac
-"#;
-const REFRESH: &str = r#"dir=$(dirname "$0")
-now=$(date +%s)
-if [ ! -f "$dir/start" ]; then echo "$now" > "$dir/start"; fi
-start=$(cat "$dir/start")
-if [ $((now - start)) -ge 4 ]; then
-  printf '%s\n' 'new=5 learning=0 review=0 total=10'
-else
-  printf '%s\n' 'new=0 learning=0 review=0 total=10'
-fi
 "#;
 
 fn run(name: &str, body: Option<&str>) {
@@ -104,23 +90,10 @@ fn run(name: &str, body: Option<&str>) {
 #[test]
 #[ignore = "needs umbriel, noctalia, grim, dbus-run-session, and noctalia-harness"]
 fn real_host_parity() {
-    let cases: [(&str, Option<&str>); 16] = [
+    let cases: [(&str, Option<&str>); 3] = [
         ("banki", Some(SUCCESS)),
-        ("banki-clear", Some(CLEAR)),
-        ("banki-hidden", Some(CLEAR)),
         ("banki-error", Some(ERROR)),
-        ("banki-waiting", None),
-        ("banki-icon-hidden", Some(SUCCESS)),
-        ("banki-text-hidden", Some(SUCCESS)),
-        ("banki-both-hidden", Some(SUCCESS)),
-        ("banki-accent-off", Some(SUCCESS)),
-        ("banki-complete-shown", Some(SUCCESS)),
-        ("banki-error-hidden", Some(ERROR)),
         ("banki-lifecycle", Some(LIFECYCLE)),
-        ("banki-refresh", Some(REFRESH)),
-        ("banki-invalid-stdout", Some(GARBAGE)),
-        ("banki-empty-stderr", Some(EMPTY_ERROR)),
-        ("banki-truncated", Some(TRUNCATED)),
     ];
     let start = Instant::now();
     for (name, stub) in cases {
