@@ -100,17 +100,34 @@ doc files.
 Scenarios drive the real shell on a private headless compositor. Each run is a
 fresh private shell, so never use the user's running session to check your work.
 
-Write a scenario under `target/` for the behavior you are checking, run it, and
-delete it when done. A few committed scenarios cover the main paths.
+### Predefined scenarios
+
+- `scenarios/banki.json` covers one sample.
+- `scenarios/banki-lifecycle.json` covers a sample, an error, and recovery.
+
+`RANKI_STUB` picks the stub `ranki` in `tests/fixtures/`: `success`, `clear`,
+`error`, or `lifecycle`. `cargo test --test parity -- --ignored` runs all four
+combinations.
+
+### Custom scenarios
+
+When a predefined scenario does not match the behavior, or you want to double
+check it step by step, write your own under `target/` and run it the same way:
 
 ```sh
-noctalia-harness parity my-scenario.json --out target/parity/my-case --trace target/parity/my-case.trace.json
+PATH="$PWD/tests/fixtures:$PATH" RANKI_STUB=success \
+  noctalia-harness parity my-scenario.json \
+  --out target/parity/my-case --trace target/parity/my-case.trace.json
 ```
 
+Start small, add one step at a time, and read the trace between runs. It holds
+every command, its status, and the raw data each `expect` read. Delete the
+scenario when done.
+
 A scenario is JSON steps. `noctalia-harness init <plugin-dir>` writes a starter
-and `noctalia-harness schema` prints the step schema. The trace is the JSON
-result. `shot` steps are the only thing that writes PNGs, so omit them for
-behavior-only runs and add them for PR images.
+and `noctalia-harness schema` prints the step schema. `shot` steps are the only
+thing that writes PNGs, so omit them for behavior-only runs and add them for PR
+images.
 
 The harness needs `umbriel`, `noctalia`, `grim`, `dbus-run-session`, and
 `noctalia-harness` on `PATH`.
