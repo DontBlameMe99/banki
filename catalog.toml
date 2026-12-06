@@ -3,7 +3,7 @@
 [[plugin]]
 id           = "dontblameme/banki"
 name         = "Banki"
-version      = "1.0.4"
+version      = "1.0.5"
 author       = "DontBlameMe"
 license      = "GPL-3.0-or-later"
 dependencies = []
