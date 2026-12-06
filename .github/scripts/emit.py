@@ -5,7 +5,8 @@
 
 `emit.py` runs the helper (default `target/release/banki-helper`) as
 `<helper> emit banki banki-helper` from the repository root, which rewrites the
-generated, committed plugin in place. Three shims then edit the generated Luau:
+generated, committed plugin in place. The plugin card image the store requires is
+copied in from `assets/`, and three shims then edit the generated Luau:
 
   1. `add_nolint_headers` puts `--!nolint FunctionUnused` into every top-level
      `banki/*.luau`. The widget callbacks are called by noctalia, not by Luau
@@ -45,6 +46,10 @@ PLUGIN_MANIFEST = f"{PLUGIN_DIR}/plugin.toml"
 ENTRY_LUAU_GLOB = f"{PLUGIN_DIR}/*.luau"
 ENTRY_LUAU = f"{PLUGIN_DIR}/bar.luau"
 BRIDGE_LUAU = f"{PLUGIN_DIR}/lib/bridge.luau"
+# The 16:9 card image the plugin store requires inside the plugin directory. The
+# emitter has no thumbnail support, so the source image is copied in here.
+THUMBNAIL = "assets/banki-thumbnail.webp"
+PLUGIN_THUMBNAIL = f"{PLUGIN_DIR}/thumbnail.webp"
 
 # How the helper is asked to regenerate the plugin, and the binary name it
 # installs inside PLUGIN_DIR.
@@ -344,6 +349,11 @@ def patch_bridge(path):
     path.write_text(before + SNAPSHOT_LUAU + AFTER_SNAPSHOT + after)
 
 
+def copy_thumbnail():
+    """Put the card image where the store and the validator look for it."""
+    (ROOT / PLUGIN_THUMBNAIL).write_bytes((ROOT / THUMBNAIL).read_bytes())
+
+
 def main(argv):
     helper = Path(argv[1]) if len(argv) > 1 else Path(DEFAULT_HELPER)
     manifest = tomllib.loads((ROOT / PLUGIN_MANIFEST).read_text())
@@ -351,6 +361,7 @@ def main(argv):
 
     subprocess.run([str(ROOT / helper), *HELPER_EMIT_ARGS], check=True, cwd=ROOT)
 
+    copy_thumbnail()
     add_nolint_headers(ROOT)
     patch_entry(ROOT / ENTRY_LUAU, entry_id)
     patch_bridge(ROOT / BRIDGE_LUAU)
