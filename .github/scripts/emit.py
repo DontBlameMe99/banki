@@ -351,6 +351,7 @@ def patch_bridge(path):
 
 def copy_thumbnail():
     """Put the card image where the store and the validator look for it."""
+    require((ROOT / THUMBNAIL).is_file(), f"{THUMBNAIL} is missing")
     (ROOT / PLUGIN_THUMBNAIL).write_bytes((ROOT / THUMBNAIL).read_bytes())
 
 
