@@ -23,31 +23,13 @@ jobs:
           token: ${{ secrets.BANKI_TOKEN || github.token }}
           persist-credentials: false
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
-          targets: x86_64-unknown-linux-musl
-
-      - name: Install musl tools
-        run: sudo apt-get update && sudo apt-get install --yes musl-tools
-
       - name: Update the dependency
         env:
           VERSION: ${{ inputs.version }}
         run: python3 .github/scripts/bump-noctalia-rs.py "$VERSION"
 
-      - name: Build the helper
-        env:
-          CC_x86_64_unknown_linux_musl: musl-gcc
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
-        run: cargo build --release --target x86_64-unknown-linux-musl
-
-      - name: Emit the plugin
-        run: |
-          python3 .github/scripts/emit.py target/x86_64-unknown-linux-musl/release/banki-helper
-          mv -f target/x86_64-unknown-linux-musl/release/banki-helper banki/banki-helper
-          .github/scripts/check-static.sh banki/banki-helper
+      - name: Build the plugin
+        uses: ./.github/actions/build-plugin
 
       - name: Check
         run: |

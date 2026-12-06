@@ -12,6 +12,11 @@ on:
           - patch
           - minor
           - major
+      dry_run:
+        description: Build and check without pushing, tagging, or publishing
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -23,6 +28,7 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       GH_TOKEN: ${{ secrets.BANKI_TOKEN }}
     steps:
@@ -41,15 +47,6 @@ jobs:
             exit 1
           fi
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
-          targets: x86_64-unknown-linux-musl
-
-      - name: Install musl tools
-        run: sudo apt-get update && sudo apt-get install --yes musl-tools
-
       - name: Bump the version
         id: bump
         env:
@@ -61,18 +58,10 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Released version: $version" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Build the helper
-        env:
-          CC_x86_64_unknown_linux_musl: musl-gcc
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
-        run: cargo build --release --target x86_64-unknown-linux-musl
-
-      - name: Emit the plugin
-        run: |
-          python3 .github/scripts/emit.py target/x86_64-unknown-linux-musl/release/banki-helper
-          mv -f target/x86_64-unknown-linux-musl/release/banki-helper banki/banki-helper
-          .github/scripts/check-static.sh banki/banki-helper
+      - name: Build the plugin
+        uses: ./.github/actions/build-plugin
 
       - name: Check
         run: |
@@ -81,7 +70,6 @@ jobs:
           cargo test --workspace
 
       - name: Validate plugin manifest
-        # Bump this SHA together with CI's DEFINITIONS_COMMIT for noctalia.d.luau.
         uses: noctalia-dev/official-plugins/.github/actions/validate-plugins@5dc1d19b1aa6be331ee6506034dc8448aca5c446 # main
         with:
           profile: community
@@ -90,7 +78,21 @@ jobs:
       - name: Check the catalog
         run: python3 .github/scripts/check-catalog.py
 
+      - name: Summarize the release
+        env:
+          VERSION: ${{ steps.bump.outputs.version }}
+        run: |
+          {
+            echo "### Banki $VERSION"
+            echo
+            echo "| Field | Value |"
+            echo "| :-- | :-- |"
+            echo "| Helper | $(stat --format=%s banki/banki-helper) bytes, static x86_64 |"
+            echo "| Plugin API | $(sed -n 's/^plugin_api = //p' banki/plugin.toml) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Push the version bump
+        if: ${{ !inputs.dry_run }}
         env:
           VERSION: ${{ steps.bump.outputs.version }}
         run: |
@@ -102,10 +104,12 @@ jobs:
           git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main
 
       - name: Create the GitHub release
+        if: ${{ !inputs.dry_run }}
         env:
           VERSION: ${{ steps.bump.outputs.version }}
         run: |
           gh release create "v$VERSION" \
             --title "v$VERSION" \
             --generate-notes \
-            --target "$(git rev-parse HEAD)"
+            --target "$(git rev-parse HEAD)" \
+            banki/banki-helper
