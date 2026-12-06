@@ -46,7 +46,6 @@ API documentation and [AGENTS.md](AGENTS.md) for the checks.
 See [docs/upgrading-noctalia-rs.md](docs/upgrading-noctalia-rs.md) for the
 dependency and release flow.
 
-
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
