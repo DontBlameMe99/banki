@@ -1,0 +1,28 @@
+name: Build the plugin
+description: Build the static helper, emit banki/, and check the helper is static.
+
+runs:
+  using: composite
+  steps:
+    - name: Install Rust
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        components: clippy, rustfmt
+        targets: x86_64-unknown-linux-musl
+
+    # rust-lld links against the musl libc shipped with the target, so no musl
+    # toolchain is installed. The flags are per target: the host build scripts
+    # cargo compiles keep the normal linker.
+    - name: Build the helper
+      shell: bash
+      env:
+        CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+        CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C link-self-contained=yes
+      run: cargo build --release --target x86_64-unknown-linux-musl
+
+    - name: Emit the plugin
+      shell: bash
+      run: |
+        python3 .github/scripts/emit.py target/x86_64-unknown-linux-musl/release/banki-helper
+        mv -f target/x86_64-unknown-linux-musl/release/banki-helper banki/banki-helper
+        .github/scripts/check-static.sh banki/banki-helper
