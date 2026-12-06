@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
-"""Require before/after screenshots in the description of a code-changing PR.
+"""Warn when a code-changing PR description shows no before/after media.
 
 `.github/workflows/pr-screenshots.yml` writes the PR's changed file list to a
 text file and runs
 
     python3 .github/scripts/check_pr_screenshots.py <changed-files.txt>
 
-with the PR body in `$PR_BODY`. The body counts as illustrated when it embeds
-at least `MIN_IMAGES` distinct images that GitHub actually renders, so images
-inside comments, code spans, and fenced or indented code blocks do not count,
-and the same source listed twice counts once.
+with the PR body in `$PR_BODY`. The body counts as illustrated when it shows
+or links at least one distinct image, GIF or video that GitHub actually
+renders, so media inside comments, code spans, and fenced or indented code
+blocks do not count, and the same source listed twice counts once. Missing
+media warns on the log and comments on the pull request instead of failing,
+because it is a review aid rather than a gate.
 
 Exit codes:
-    0  the PR changed no code (check skipped), or it showed enough images
-    1  the PR changed code but showed fewer than `MIN_IMAGES` images
+    0  the PR changed no code (check skipped), or it showed or linked media
     2  the wrong number of command-line arguments
 """
 
@@ -22,9 +23,14 @@ import os
 import re
 import sys
 from pathlib import Path
+from urllib.parse import urlparse
 
-# AGENTS.md asks for a labeled Before and After screenshot, hence two.
-MIN_IMAGES = 2
+# A link to a media file counts even when the description does not embed it,
+# because GitHub renders attachment links as inline players.
+MEDIA_SUFFIXES = {
+    ".avif", ".gif", ".jpeg", ".jpg", ".m4v", ".mov", ".mp4", ".ogv",
+    ".png", ".svg", ".webm", ".webp",
+}
 
 # A changed file counts as code when its suffix is below or its bare name is in
 # CODE_NAMES. Everything else -- Markdown, TOML, JSON, images, the committed
@@ -58,6 +64,12 @@ LINK_DEFINITION = re.compile(
     r"^[ \t]{0,3}\[([^\]]+)\]:\s*(?:<([^>]+)>|([^\s]+))"
     r"(?:[ \t]+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?[ \t]*$",
     re.MULTILINE,
+)
+URL = re.compile(r"https?://[^\s<>()\[\]\"'`]+")
+ATTACHMENT_URL = re.compile(
+    r"https://(?:github\.com/user-attachments/assets/"
+    r"|user-images\.githubusercontent\.com/)",
+    re.IGNORECASE,
 )
 
 
@@ -232,6 +244,25 @@ def embedded_images(body):
     return unique_sources(itertools.chain(inline, referenced))
 
 
+def media_links(body):
+    """Return the URLs in the description that point at media."""
+    links = []
+    for match in URL.finditer(visible_lines(body)):
+        url = match.group(0).rstrip(".,;:!?")
+        try:
+            suffix = Path(urlparse(url).path).suffix.lower()
+        except ValueError:
+            continue
+        if ATTACHMENT_URL.match(url) or suffix in MEDIA_SUFFIXES:
+            links.append(url)
+    return links
+
+
+def showcase_media(body):
+    """Return the distinct images, GIFs and videos the description shows."""
+    return unique_sources(itertools.chain(embedded_images(body), media_links(body)))
+
+
 def is_code_path(name):
     """True when a changed file is code, per CODE_SUFFIXES and CODE_NAMES."""
     path = Path(name)
@@ -245,13 +276,18 @@ def changed_code_files(listing_path):
     return [name for name in names if name and is_code_path(name)]
 
 
-def report_missing_images(found, code_files):
-    """Explain the failure: what was found, and which code files caused the check."""
-    print("::error::Code-changing PR needs two embedded images in the PR description.")
-    print(f"Found {found}. Embed a Before screenshot and an After screenshot.")
+def report_missing_media(code_files):
+    """Warn on the log and tell the workflow to comment on the pull request."""
+    print("::warning::No before/after showcase found in the PR description.")
+    print("There are no before/after images, GIFs or videos in this PR.")
+    print("If there is any user-facing change, include them in the description.")
     print("Source files changed:")
     for name in code_files:
         print(f"  {name}")
+    output = os.environ.get("GITHUB_OUTPUT")
+    if output:
+        with open(output, "a", encoding="utf-8") as stream:
+            stream.write("missing=true\n")
 
 
 def main(argv):
@@ -264,13 +300,14 @@ def main(argv):
         print("No source files changed; screenshot check skipped.")
         return 0
 
-    images = embedded_images(os.environ.get("PR_BODY", ""))
-    if len(images) >= MIN_IMAGES:
-        print(f"Found {len(images)} embedded images in the PR description.")
+    media = showcase_media(os.environ.get("PR_BODY", ""))
+    if media:
+        noun = "image, GIF or video" if len(media) == 1 else "images, GIFs or videos"
+        print(f"Found {len(media)} {noun} in the PR description.")
         return 0
 
-    report_missing_images(len(images), code_files)
-    return 1
+    report_missing_media(code_files)
+    return 0
 
 
 if __name__ == "__main__":
