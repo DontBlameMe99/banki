@@ -10,7 +10,6 @@
 use std::env;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
 use std::process::{self, Command};
 use std::time::{Duration, Instant};
 
@@ -37,36 +36,22 @@ case "$n" in
 esac
 "#;
 
-fn run(name: &str, body: Option<&str>) {
-    let fixture =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bin");
-    let fixture_text = fixture.to_string_lossy().into_owned();
+fn run(name: &str, scenario: &str, body: &str) {
     let base = env::var("PATH").unwrap_or_default();
-    let path_base = base
-        .split(':')
-        .filter(|part| *part != fixture_text.as_str())
-        .collect::<Vec<_>>()
-        .join(":");
     let dir =
         env::temp_dir().join(format!("banki-parity-{}-{name}", process::id()));
     let _ = fs::remove_dir_all(&dir);
     let created = fs::create_dir_all(&dir).is_ok();
     assert!(created, "could not create the parity bin directory");
-    let path = if let Some(body) = body {
-        let binary = dir.join("ranki");
-        let written =
-            fs::write(&binary, format!("#!/bin/sh\n{LOG}{body}")).is_ok();
-        assert!(written, "could not write the ranki stub");
-        if let Ok(metadata) = fs::metadata(&binary) {
-            let mut permissions = metadata.permissions();
-            permissions.set_mode(0o755);
-            let _ = fs::set_permissions(&binary, permissions);
-        }
-        format!("{}:{path_base}", dir.display())
-    } else {
-        path_base
-    };
-    let scenario = format!("scenarios/{name}.json");
+    let binary = dir.join("ranki");
+    let written = fs::write(&binary, format!("#!/bin/sh\n{LOG}{body}")).is_ok();
+    assert!(written, "could not write the ranki stub");
+    if let Ok(metadata) = fs::metadata(&binary) {
+        let mut permissions = metadata.permissions();
+        permissions.set_mode(0o755);
+        let _ = fs::set_permissions(&binary, permissions);
+    }
+    let scenario = format!("scenarios/{scenario}.json");
     let out = format!("target/parity/{name}");
     let trace = format!("target/parity/{name}.trace.json");
     let ok = Command::new("timeout")
@@ -80,7 +65,7 @@ fn run(name: &str, body: Option<&str>) {
             "--trace",
             &trace,
         ])
-        .env("PATH", path)
+        .env("PATH", format!("{}:{base}", dir.display()))
         .status()
         .is_ok_and(|status| status.success());
     let _ = fs::remove_dir_all(&dir);
@@ -90,17 +75,17 @@ fn run(name: &str, body: Option<&str>) {
 #[test]
 #[ignore = "needs umbriel, noctalia, grim, dbus-run-session, and noctalia-harness"]
 fn real_host_parity() {
-    let cases: [(&str, Option<&str>); 3] = [
-        ("banki", Some(SUCCESS)),
-        ("banki-error", Some(ERROR)),
-        ("banki-lifecycle", Some(LIFECYCLE)),
+    let cases: [(&str, &str, &str); 3] = [
+        ("banki", "banki", SUCCESS),
+        ("banki-error", "banki", ERROR),
+        ("banki-lifecycle", "banki-lifecycle", LIFECYCLE),
     ];
     let start = Instant::now();
-    for (name, stub) in cases {
+    for (name, scenario, stub) in cases {
         assert!(
             start.elapsed() < SUITE_BUDGET,
             "the parity suite exceeded its budget"
         );
-        run(name, stub);
+        run(name, scenario, stub);
     }
 }

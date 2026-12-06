@@ -22,7 +22,6 @@
   "plugin_settings": {
     "refresh_seconds": 600
   },
-  "settle_ms": 800,
   "steps": [
     {
       "send": {

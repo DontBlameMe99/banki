@@ -6,7 +6,6 @@ on:
     paths:
       - "scenarios/**"
       - "tests/parity.rs"
-      - "tests/fixtures/**"
       - ".github/workflows/parity.yml"
       - "banki/**"
       - "src/**"
