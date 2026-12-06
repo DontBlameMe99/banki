@@ -1,77 +1,128 @@
 # Banki
 
-## Pull requests with code changes
+Banki is a minimal Noctalia bar plugin that shows your Ranki study stats,
+written in Rust with [noctalia-rs](https://github.com/lumi673/noctalia-rs). It
+should feel obvious to use.
 
-Any pull request that changes code must show the result. When the change is visible, embed two images in the PR description: a **Before** screenshot and an **After** screenshot. Label both images so reviewers know which is which.
+## Things Without Compromise
 
-A source or workflow change needs at least two embedded images in the PR description. Documentation-only PRs are exempt.
+### Performance
 
-Noctalia plugin written in Rust with
-[noctalia-rs](https://github.com/lumi673/noctalia-rs). The crate at the
-repository root builds the `banki-helper` binary. Each module owns one thing:
-`src/main.rs` is the entry point, the translation table, and the event handler,
-`src/ranki.rs` parses `ranki stats`, `src/state.rs` caches the last result,
-`src/render.rs` builds the bar ops, and `src/sync.rs` holds the mutex helper the
-two process-wide caches share. Tests sit beside the code they cover, with the
-crate-root tests in `src/tests.rs`. `noctalia.toml` is the source of truth for
-metadata, settings, and the widget entry. `banki/` is the generated plugin
-directory and is committed, including the static helper binary.
+Lots of plugins have gotten bogged down with bad tech decisions and "slop". We
+have not, and we're proud of how light Banki is. A bar widget stays loaded all
+day, so it must cost almost nothing while it sits there. We regularly audit for
+performance regressions, often caused by running `ranki stats` more often than
+the numbers change and by parsing or rendering a result that did not change.
+Make sure all changes are considerate of performance impact. The cached last
+result in `src/state.rs` exists for this reason: do not bypass it.
 
-Do not edit generated files in `banki/` by hand. Run:
+### Generated Output Is Never Edited
 
-```sh
-cargo build --release --target x86_64-unknown-linux-musl
-python3 .github/scripts/emit.py target/x86_64-unknown-linux-musl/release/banki-helper
-mv -f target/x86_64-unknown-linux-musl/release/banki-helper banki/banki-helper
-```
+`banki/` is the directory Noctalia loads, and it is generated and committed,
+including the static helper binary. `noctalia.toml` is the source of truth for
+metadata, settings, and the widget entry. Change the source and regenerate. A
+hand edit under `banki/` is a bug.
 
-Keep the prebuilt helper static. `cargo build --target x86_64-unknown-linux-musl`
-needs the musl toolchain and target.
-The move must be atomic so a running helper is not replaced in place.
+## A Note from DontBlameMe
 
-`emit.py` runs the library emitter, then adds the old `--!nolint FunctionUnused`
-header and drops the retired color roles the validator rejects from the generated
-bridge. Keep those edits in that script, not in `banki/`.
+I like ambitious ideas, simple systems, and software that feels obvious. Do not
+preserve complexity just because it already exists. Do not introduce machinery
+because it looks architecturally impressive. Understand the real constraint,
+then fight for the smallest model that makes the correct behavior unsurprising.
 
-`banki/` must match a fresh `emit`. `luau` and `luau-lsp` are not installed
+Channel both "measure twice, cut once" and "YAGNI". Fight scope creep. Try to
+honor the dev's intent in both a minimal and realistic fashion.
+
+The rest of this document is meant to help you navigate the codebase and make
+changes effectively. Think of these instructions less as "hard rules", more as
+"good defaults". The developer's preferences should be able to override anything
 here.
 
-## Parity
+## A Small Glossary
 
-Scenarios drive the real shell on a private headless compositor. Write one
-under `target/` for the behavior you are checking, run it, and delete it when
-done. A few committed scenarios cover the main paths.
+We need to be on the same page with terminology. When communicating, use this
+language:
 
-A scenario is JSON steps: `send`, `wait`, `settle`, `shot`, `panel_open`,
-`panel_close`, and `expect`. It declares its bounds, `timeout_ms` for the steps
-and `max_wait_ms` for their total waits, and at least one `expect`, which checks
-raw data: `run` reads a command's stdout, such as `noctalia msg status`, and
-`file` reads a plugin data file. `equals`, `contains`, or `json` compares it.
-The harness rejects a scenario without bounds or without an `expect` step.
-`noctalia-harness init <plugin-dir>` writes a starter and
-`noctalia-harness schema` prints the step schema. Run it with:
+- **You** means the agent reading this file and changing Banki.
+- **We, us, and maintainers** mean DontBlameMe and the people building Banki.
+  These are who you are talking to now.
+- **User** means the person using Banki in their Noctalia shell.
+- **Noctalia** means the shell that loads the plugin and hosts its widget.
+- **Ranki** means the Anki-compatible flashcard app whose `ranki stats` output
+  Banki shows.
+- **Emit** means regenerating the `banki/` directory from the source.
+- **Scenario** means a JSON parity script which drives the real shell.
+
+## Documentation
+
+Read the relevant files only when you need them:
+
+- `docs/*` - These hold only information that is not self-explanatory or
+  discoverable in the repository. `docs/noctalia-plugins.md` links the Noctalia
+  API pages and `noctalia.d.luau`.
+
+### Rules
+
+`docs/` is for humans, not agent memory. Do not create or edit files there
+unless the task explicitly asks for it. You may suggest adding something to the
+docs if you see value and ask the user to approve.
+
+Never add:
+
+- Notes, summaries, or write-ups of work you did.
+- Changelogs, migration notes, or design-decision logs.
+- Benchmark results, measurements, or verification notes.
+- Anything describing how the code used to behave.
+
+If a fact matters, put it where it can't go stale:
+
+- Invariants and constraints: a code comment next to the code, or a test.
+- Why a change was made: the commit message or PR description.
+
+If a behavior change makes an existing doc line wrong, fix or delete that line
+in the same change. Never append a section about the change. Do not create new
+doc files.
+
+## Ground Rules
+
+- Prefer simple approaches and small changes.
+- Each module in `src/` owns one thing. Put new code with the module that owns
+  the concern. Tests sit beside the code they cover, with the crate-root tests
+  in `src/tests.rs`.
+- `noctalia.toml` and `catalog.toml` are the source of metadata and settings.
+  `banki/plugin.toml` and `catalog.toml` must match. Keep the license in
+  `catalog.toml` and the workspace in sync.
+- When anything will become public, be it screenshots, GIFs in PRs, or other
+  sources of media, **always** use fabricated demo stats.
+
+## Verification
+
+Scenarios drive the real shell on a private headless compositor. Each run is a
+fresh private shell, so never use the user's running session to check your work.
+
+Write a scenario under `target/` for the behavior you are checking, run it, and
+delete it when done. A few committed scenarios cover the main paths.
 
 ```sh
 noctalia-harness parity my-scenario.json --out target/parity/my-case --trace target/parity/my-case.trace.json
 ```
 
-The trace is the JSON result. `shot` steps are the only thing that writes PNG files, so omit them for behavior-only runs and add them for PR images. Each run is a fresh private shell. It needs `umbriel`, `noctalia`, `grim`, `dbus-run-session`, and `noctalia-harness` on `PATH`.
+A scenario is JSON steps. `noctalia-harness init <plugin-dir>` writes a starter
+and `noctalia-harness schema` prints the step schema. The trace is the JSON
+result. `shot` steps are the only thing that writes PNGs, so omit them for
+behavior-only runs and add them for PR images.
 
-## API
+The harness needs `umbriel`, `noctalia`, `grim`, `dbus-run-session`, and
+`noctalia-harness` on `PATH`.
 
-`docs/noctalia-plugins.md` links the API pages and `noctalia.d.luau`. Read them
-instead of guessing at `noctalia.*`, `ui.*`, or `barWidget.*`. noctalia-rs also
-ships the generated bridge and typed ops used by `src/main.rs`.
+## Pull Requests
 
-## Python
+- Any pull request that changes code must show the result. When the change is
+  visible, embed two images in the PR description: a **Before** screenshot and
+  an **After** screenshot. Label both images so reviewers know which is which.
+- Motion or timing needs a short video.
+- Upload PR evidence to GitHub. Never commit PR-only screenshots or assets.
 
-PyYAML is not installed. Read `catalog.toml` and `banki/plugin.toml` with
-`tomllib`. Do not parse YAML with Python. Banki has no runtime Python code.
+## Response Rules
 
-## Dependency updates
-
-Run the "Bump noctalia-rs" workflow with the released crate version. It updates
-`Cargo.toml` and `Cargo.lock`, rebuilds the static helper, regenerates `banki/`,
-runs the checks, and opens a PR. See
-[docs/upgrading-noctalia-rs.md](docs/upgrading-noctalia-rs.md) for the release
-and NixOS deployment steps.
+Never report a visual change as fixed without a screenshot of that exact state.
