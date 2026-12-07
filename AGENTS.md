@@ -100,6 +100,19 @@ doc files.
 Scenarios drive the real shell on a private headless compositor. Each run is a
 fresh private shell, so never use the user's running session to check your work.
 
+The harness comes from the flake, built from the pinned `noctalia-rs` input.
+`nix develop` puts `noctalia-harness` on `PATH` beside the stable Rust
+toolchain. Run parity inside it:
+
+```sh
+nix develop --command cargo test --test parity -- --ignored
+```
+
+`nix build .#harness` builds the harness alone. The flake provisions the
+harness and dev tools only. The plugin build, emit, and CI stay with cargo and
+the GitHub workflows. The musl helper needs a toolchain with the musl target,
+so build it outside the shell.
+
 ### Predefined scenarios
 
 - `scenarios/banki.json` covers one sample.
@@ -129,8 +142,8 @@ and `noctalia-harness schema` prints the step schema. `shot` steps are the only
 thing that writes PNGs, so omit them for behavior-only runs and add them for PR
 images.
 
-The harness needs `umbriel`, `noctalia`, `grim`, `dbus-run-session`, and
-`noctalia-harness` on `PATH`.
+`umbriel`, `noctalia`, `grim`, and `dbus-run-session` must be on `PATH` from
+the system. `nix develop` keeps the `PATH` it starts from.
 
 ## Pull Requests
 
