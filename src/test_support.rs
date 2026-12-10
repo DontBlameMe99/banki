@@ -1,12 +1,16 @@
 use std::env;
 use std::fs;
 use std::process;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use noctalia_rs::{Context, Op, Parts};
 use serde_json::{Value, json};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+/// Serializes tests that share the process-wide state and frame memos.
+pub static TEST_SERIAL: Mutex<()> = Mutex::new(());
 
 pub fn render_tree(ops: &[Op]) -> Value {
     for op in ops {

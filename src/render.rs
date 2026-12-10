@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use noctalia_rs::ui::UiNode;
-use noctalia_rs::{Context, Op, ui};
+use noctalia_rs::{Context, Op, Props, ui};
 use serde_json::{Value, json};
 
 use crate::lock;
@@ -20,74 +20,288 @@ const ICON_FILL: &str = "#80C2EE";
 const ACCENT_ROLE: &str = "primary";
 const PLACEHOLDER: &str = "...";
 const CHECK_GLYPH: &str = "check";
-const CHECK_SIZE: i32 = 14;
+const CHECK_SIZE: i64 = 14;
 const SUCCESS: &str = "#4CAF50";
-const IMAGE_SIZE: i32 = 16;
-const CONTAINER_GAP: i32 = 6;
+const IMAGE_SIZE: i64 = 16;
+const CONTAINER_GAP: i64 = 6;
 
-/// Label color and icon path: accent-tinted with accent following on, the
-/// bundled fill and icon with it off. Resolved only by the branches that
-/// draw them, so hidden and complete refreshes never touch the icon memo.
-fn colors(ctx: &Context) -> (&'static str, String) {
-    if ctx.config_bool("follow_accent", true) {
-        let accent = ctx
-            .color(ACCENT_ROLE)
-            .and_then(Value::as_str)
-            .unwrap_or(ICON_FILL);
-        (ACCENT_ROLE, tinted_icon(ctx, accent))
-    } else {
-        (ICON_FILL, ICON_SOURCE.to_owned())
+/// The inputs one frame depends on, borrowed for the duration of one call.
+/// Translations, the plugin directory, and the data directory never change
+/// inside one serve process, so they stay out.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the fields mirror the render inputs read on each refresh"
+)]
+struct FrameKey<'a> {
+    stats: Option<&'a Stats>,
+    error: Option<&'a str>,
+    hide_icon: bool,
+    hide_text: bool,
+    hide_on_complete: bool,
+    follow_accent: bool,
+    vertical: bool,
+    accent: &'a str,
+}
+
+/// The owned copy of the last frame built, so a later call can compare
+/// borrowed inputs against it and skip the rebuild.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the fields mirror the render inputs read on each refresh"
+)]
+struct Frame {
+    stats: Option<Stats>,
+    error: Option<String>,
+    hide_icon: bool,
+    hide_text: bool,
+    hide_on_complete: bool,
+    follow_accent: bool,
+    vertical: bool,
+    accent: String,
+}
+
+impl Frame {
+    /// Whether `key` describes the same frame as this copy.
+    fn matches(&self, key: &FrameKey<'_>) -> bool {
+        self.stats.as_ref() == key.stats
+            && self.error.as_deref() == key.error
+            && self.hide_icon == key.hide_icon
+            && self.hide_text == key.hide_text
+            && self.hide_on_complete == key.hide_on_complete
+            && self.follow_accent == key.follow_accent
+            && self.vertical == key.vertical
+            && self.accent == key.accent
+    }
+
+    /// Snapshots `key` into owned form.
+    fn capture(key: &FrameKey<'_>) -> Self {
+        Self {
+            stats: key.stats.cloned(),
+            error: key.error.map(str::to_owned),
+            hide_icon: key.hide_icon,
+            hide_text: key.hide_text,
+            hide_on_complete: key.hide_on_complete,
+            follow_accent: key.follow_accent,
+            vertical: key.vertical,
+            accent: key.accent.to_owned(),
+        }
+    }
+
+    /// A hidden-on-complete frame with only its deciding setting set.
+    fn hidden_complete(stats: Option<&Stats>) -> Self {
+        Self {
+            stats: stats.cloned(),
+            error: None,
+            hide_icon: false,
+            hide_text: false,
+            hide_on_complete: true,
+            follow_accent: false,
+            vertical: false,
+            accent: String::new(),
+        }
+    }
+
+    /// A both-parts-hidden frame with only its deciding settings set.
+    fn hidden_both(stats: Option<&Stats>) -> Self {
+        Self {
+            stats: stats.cloned(),
+            error: None,
+            hide_icon: true,
+            hide_text: true,
+            hide_on_complete: false,
+            follow_accent: false,
+            vertical: false,
+            accent: String::new(),
+        }
     }
 }
+
+/// The last frame this process built.
+static FRAME: Mutex<Option<Frame>> = Mutex::new(None);
+
+/// Empties the frame memo so the next call rebuilds.
+#[cfg(test)]
+pub fn clear_frame_cache() {
+    *lock(&FRAME) = None;
+}
+
+/// The hidden widget for frames that draw nothing, or no ops when that
+/// exact hidden frame is already on screen. Hidden on complete depends
+/// only on the stats, the error, and one setting. Hiding both parts
+/// leaves nothing to draw, whatever the error or colors are, so repeats
+/// compare only the inputs that decide those cases.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one call carries the frame the memo compares"
+)]
+fn hidden_case(
+    ctx: &Context,
+    stats: Option<&Stats>,
+    error: Option<&str>,
+    load: bool,
+) -> Option<Vec<Op>> {
+    if stats.is_some_and(|current| current.due() == 0)
+        && error.is_none()
+        && ctx.config_bool("hide_on_complete", false)
+    {
+        let mut frame = lock(&FRAME);
+        if !load
+            && frame.as_ref().is_some_and(|stored| {
+                stored.stats.as_ref() == stats
+                    && stored.error.is_none()
+                    && stored.hide_on_complete
+            })
+        {
+            return Some(Vec::new());
+        }
+        *frame = Some(Frame::hidden_complete(stats));
+        drop(frame);
+        return Some(hidden());
+    }
+    if stats.is_some_and(|current| current.due() != 0)
+        && ctx.config_bool("hide_icon", false)
+        && ctx.config_bool("hide_text", false)
+    {
+        let mut frame = lock(&FRAME);
+        if !load
+            && frame.as_ref().is_some_and(|stored| {
+                stored.stats.as_ref() == stats
+                    && stored.hide_icon
+                    && stored.hide_text
+            })
+        {
+            return Some(Vec::new());
+        }
+        *frame = Some(Frame::hidden_both(stats));
+        drop(frame);
+        return Some(hidden());
+    }
+    None
+}
+
 pub fn ops(
     ctx: &Context,
     stats: Option<&Stats>,
     error: Option<&str>,
 ) -> Vec<Op> {
-    let complete = stats.is_some_and(|current| current.due() == 0);
-    if complete && error.is_none() && ctx.config_bool("hide_on_complete", false)
-    {
-        return hidden();
+    // A load event always rebuilds, in case the host recreated the widget
+    // in-process and no longer shows the last frame.
+    let load = ctx.event == "load"
+        || (ctx.event == "render" && ctx.render_source() == "load");
+    if let Some(result) = hidden_case(ctx, stats, error, load) {
+        return result;
     }
+    let follow_accent = ctx.config_bool("follow_accent", true);
+    let hide_icon = ctx.config_bool("hide_icon", false);
+    let hide_text = ctx.config_bool("hide_text", false);
+    let hide_on_complete = ctx.config_bool("hide_on_complete", false);
+    let accent = if follow_accent {
+        ctx.color(ACCENT_ROLE)
+            .and_then(Value::as_str)
+            .unwrap_or(ICON_FILL)
+    } else {
+        ICON_FILL
+    };
+    let vertical = ctx.bar_vertical();
+    let key = FrameKey {
+        stats,
+        error,
+        hide_icon,
+        hide_text,
+        hide_on_complete,
+        follow_accent,
+        vertical,
+        accent,
+    };
+    // An unchanged frame rebuilds nothing. The host keeps the last tree,
+    // tooltip, and visibility when a dispatch returns no ops.
+    if !load
+        && lock(&FRAME)
+            .as_ref()
+            .is_some_and(|frame| frame.matches(&key))
+    {
+        return Vec::new();
+    }
+    let result = build(
+        ctx,
+        stats,
+        error,
+        hide_icon,
+        hide_text,
+        follow_accent,
+        accent,
+        vertical,
+    );
+    *lock(&FRAME) = Some(Frame::capture(&key));
+    result
+}
+
+/// Builds the tree for a frame the memo missed.
+#[expect(
+    clippy::too_many_arguments,
+    clippy::fn_params_excessive_bools,
+    reason = "one call carries every input the memo already read"
+)]
+fn build(
+    ctx: &Context,
+    stats: Option<&Stats>,
+    error: Option<&str>,
+    hide_icon: bool,
+    hide_text: bool,
+    follow_accent: bool,
+    accent: &str,
+    vertical: bool,
+) -> Vec<Op> {
+    let color = if follow_accent {
+        ACCENT_ROLE
+    } else {
+        ICON_FILL
+    };
     let children = match stats {
-        None => {
-            let icon = colors(ctx).1;
-            vec![image(&icon), ui::label(json!({ "text": PLACEHOLDER }))]
-        }
+        None => vec![
+            image(&icon_for(ctx, follow_accent, accent)),
+            ui::label(Props::new().text("text", PLACEHOLDER)),
+        ],
         Some(current) if current.due() == 0 => {
             vec![ui::node(
                 "glyph",
-                json!({ "name": CHECK_GLYPH, "size": CHECK_SIZE, "color": SUCCESS }),
+                Props::new()
+                    .text("name", CHECK_GLYPH)
+                    .int("size", CHECK_SIZE)
+                    .text("color", SUCCESS),
                 Vec::new(),
             )]
         }
         Some(current) => {
-            // Hiding both leaves nothing to draw, so hide the widget
-            // instead of showing an empty container.
-            if ctx.config_bool("hide_icon", false)
-                && ctx.config_bool("hide_text", false)
-            {
-                return hidden();
-            }
-            let (label, icon) = colors(ctx);
             let mut children = Vec::with_capacity(2);
-            if !ctx.config_bool("hide_icon", false) {
-                children.push(image(&icon));
+            if !hide_icon {
+                children.push(image(&icon_for(ctx, follow_accent, accent)));
             }
-            if !ctx.config_bool("hide_text", false) {
-                children.push(ui::label(json!({
-                    "text": current.due().to_string(),
-                    "color": label,
-                })));
+            if !hide_text {
+                children.push(ui::label(
+                    Props::new()
+                        .text("text", current.due().to_string())
+                        .text("color", color),
+                ));
             }
             children
         }
     };
-    frame(container(ctx, children), tooltip(ctx, stats, error))
+    frame(container(vertical, children), tooltip(ctx, stats, error))
+}
+
+/// The icon path for one frame: tinted with the accent, or the bundled
+/// source untouched when accent following is off.
+fn icon_for(ctx: &Context, follow_accent: bool, accent: &str) -> String {
+    if follow_accent {
+        tinted_icon(ctx, accent)
+    } else {
+        ICON_SOURCE.to_owned()
+    }
 }
 
 fn tooltip(ctx: &Context, stats: Option<&Stats>, error: Option<&str>) -> Value {
-    let mut rows = Vec::new();
+    let mut rows = Vec::with_capacity(4);
     if let Some(counts) = stats {
         rows.push(("tooltip.reviews", counts.review.to_string()));
         rows.push(("tooltip.learning", counts.learning.to_string()));
@@ -176,13 +390,11 @@ fn hidden() -> Vec<Op> {
     ]
 }
 
-fn container(ctx: &Context, children: Vec<UiNode>) -> UiNode {
-    let vertical = ctx
-        .host("bar.vertical")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let props =
-        json!({ "gap": CONTAINER_GAP, "align": "center", "justify": "center" });
+fn container(vertical: bool, children: Vec<UiNode>) -> UiNode {
+    let props = Props::new()
+        .int("gap", CONTAINER_GAP)
+        .text("align", "center")
+        .text("justify", "center");
     if vertical {
         ui::column(props, children)
     } else {
@@ -193,7 +405,11 @@ fn container(ctx: &Context, children: Vec<UiNode>) -> UiNode {
 fn image(path: &str) -> UiNode {
     ui::node(
         "image",
-        json!({ "path": path, "width": IMAGE_SIZE, "height": IMAGE_SIZE, "fit": "contain" }),
+        Props::new()
+            .text("path", path.to_owned())
+            .int("width", IMAGE_SIZE)
+            .int("height", IMAGE_SIZE)
+            .text("fit", "contain"),
         Vec::new(),
     )
 }
@@ -207,7 +423,8 @@ mod tests {
 
     use super::*;
     use crate::test_support::{
-        bar_context, context, render_tree, tooltip_text, tooltip_value,
+        TEST_SERIAL, bar_context, context, render_tree, tooltip_text,
+        tooltip_value,
     };
 
     fn stats(review: i64) -> Stats {
@@ -218,8 +435,24 @@ mod tests {
         }
     }
 
+    // Serializes tests that share the process-wide memos, and empties both
+    // so each test starts from a miss.
+    struct SerialGuard {
+        _hold: MutexGuard<'static, ()>,
+    }
+
+    impl SerialGuard {
+        fn new() -> Self {
+            let guard = lock(&TEST_SERIAL);
+            clear_frame_cache();
+            clear_icon_cache();
+            Self { _hold: guard }
+        }
+    }
+
     #[test]
     fn test_hidden_complete_render_clears_tooltip() {
+        let _serial = SerialGuard::new();
         let ctx = bar_context(json!({ "hide_on_complete": true }));
         let ops = ops(&ctx, Some(&Stats::default()), None);
         assert!(matches!(ops[0], Op::BarVisible { visible: false }));
@@ -228,6 +461,7 @@ mod tests {
 
     #[test]
     fn test_error_keeps_widget_visible_on_complete() {
+        let _serial = SerialGuard::new();
         let ctx = bar_context(json!({ "hide_on_complete": true }));
         let ops = ops(
             &ctx,
@@ -244,6 +478,7 @@ mod tests {
 
     #[test]
     fn test_complete_render_uses_check_glyph() {
+        let _serial = SerialGuard::new();
         let ctx = context(
             json!({ "follow_accent": false }),
             json!({ "bar": { "vertical": true } }),
@@ -265,6 +500,7 @@ mod tests {
 
     #[test]
     fn test_incomplete_render_hides_parts() {
+        let _serial = SerialGuard::new();
         let ctx =
             bar_context(json!({ "hide_icon": true, "follow_accent": false }));
         let ops = ops(&ctx, Some(&stats(3)), None);
@@ -277,14 +513,56 @@ mod tests {
 
     #[test]
     fn test_waiting_render_shows_placeholder() {
+        let _serial = SerialGuard::new();
         let ctx = bar_context(json!({}));
         let ops = ops(&ctx, None, None);
         assert!(matches!(ops[0], Op::BarVisible { visible: true }));
         assert!(tooltip_text(&ops).contains("Waiting for ranki data"));
     }
     #[test]
+    fn test_unchanged_render_returns_no_ops() {
+        let _serial = SerialGuard::new();
+        let ctx = bar_context(json!({}));
+        let first = ops(&ctx, Some(&stats(3)), None);
+        assert!(!first.is_empty());
+        let second = ops(&ctx, Some(&stats(3)), None);
+        assert!(second.is_empty());
+        let changed = ops(&ctx, Some(&stats(4)), None);
+        assert!(!changed.is_empty());
+    }
+
+    #[test]
+    fn test_hidden_render_repeats_as_no_ops() {
+        let _serial = SerialGuard::new();
+        let ctx = bar_context(json!({ "hide_on_complete": true }));
+        let hidden_stats = Stats::default();
+        let first = ops(&ctx, Some(&hidden_stats), None);
+        assert!(!first.is_empty());
+        let second = ops(&ctx, Some(&hidden_stats), None);
+        assert!(second.is_empty());
+        let mut loaded = bar_context(json!({ "hide_on_complete": true }));
+        loaded.payload = json!({ "source": "load" });
+        let on_load = ops(&loaded, Some(&hidden_stats), None);
+        assert!(!on_load.is_empty());
+        let shown = ops(&ctx, Some(&stats(3)), None);
+        assert!(!shown.is_empty());
+    }
+
+    #[test]
+    fn test_both_hidden_render_repeats_as_no_ops() {
+        let _serial = SerialGuard::new();
+        let ctx = bar_context(json!({ "hide_icon": true, "hide_text": true }));
+        let first = ops(&ctx, Some(&stats(3)), None);
+        assert!(!first.is_empty());
+        let second = ops(&ctx, Some(&stats(3)), None);
+        assert!(second.is_empty());
+    }
+
+    #[test]
     fn test_accent_icon_and_label_follow_primary() {
+        let _serial = SerialGuard::new();
         let _icon = IconGuard::new();
+        clear_icon_cache();
         let accent = "#123456";
         let plugin_dir =
             env::temp_dir().join(format!("banki-icon-{}", process::id()));
@@ -317,11 +595,14 @@ mod tests {
             tree["children"][1]["props"]["color"].as_str(),
             Some(ACCENT_ROLE)
         );
+        clear_icon_cache();
     }
 
     #[test]
     fn test_non_hex_accent_uses_the_bundled_icon() {
+        let _serial = SerialGuard::new();
         let _icon = IconGuard::new();
+        clear_icon_cache();
         let plugin_dir =
             env::temp_dir().join(format!("banki-accent-{}", process::id()));
         assert!(fs::create_dir_all(plugin_dir.join("assets")).is_ok());
@@ -390,12 +671,14 @@ mod tests {
     }
 
     fn shape_for(stats: &Stats, config: Value) -> String {
+        clear_frame_cache();
         let ctx = bar_context(config);
         op_shape(&ops(&ctx, Some(stats), None))
     }
 
     #[test]
     fn prop_legacy_include_new_never_changes_render() {
+        let _serial = SerialGuard::new();
         for code in 0_usize..32 {
             check_legacy_case(code);
         }
@@ -476,6 +759,7 @@ mod tests {
 
     #[test]
     fn prop_icon_falls_back_to_bundled_source_when_it_cannot_tint() {
+        let _serial = SerialGuard::new();
         let _icon = IconGuard::new();
         for code in 0_usize..2 {
             check_icon_fault(code);
@@ -529,6 +813,7 @@ mod tests {
     }
 
     fn icon_path(ctx: &Context) -> String {
+        clear_frame_cache();
         let rendered = ops(ctx, Some(&stats(3)), None);
         render_tree(&rendered)["children"][0]["props"]["path"]
             .as_str()
