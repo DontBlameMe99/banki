@@ -149,6 +149,18 @@ fn test_sample_payload_flags_and_bytes_are_honored() {
         tooltip_text(&missing)
             .contains("ranki is not installed or not on PATH")
     );
+
+    let failed = sample_payload(json!({
+        "event": "sample",
+        "stdout": "",
+        "stderr": "bad credentials",
+        "exit_code": 1,
+        "timed_out": false,
+        "stdout_truncated": false,
+    }));
+    assert!(
+        tooltip_text(&failed).contains("ranki stats failed: bad credentials")
+    );
 }
 
 #[test]

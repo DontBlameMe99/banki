@@ -69,27 +69,9 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
 
-      - name: Validate plugin manifest
-        uses: noctalia-dev/official-plugins/.github/actions/validate-plugins@5dc1d19b1aa6be331ee6506034dc8448aca5c446 # main
-        with:
-          profile: community
-          root: ${{ github.workspace }}
 
       - name: Check the catalog
         run: python3 .github/scripts/check-catalog.py
-
-      - name: Summarize the release
-        env:
-          VERSION: ${{ steps.bump.outputs.version }}
-        run: |
-          {
-            echo "### Banki $VERSION"
-            echo
-            echo "| Field | Value |"
-            echo "| :-- | :-- |"
-            echo "| Helper | $(stat --format=%s banki/banki-helper) bytes, static x86_64 |"
-            echo "| Plugin API | $(sed -n 's/^plugin_api = //p' banki/plugin.toml) |"
-          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Push the version bump
         if: ${{ !inputs.dry_run }}

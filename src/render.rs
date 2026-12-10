@@ -25,12 +25,11 @@ const SUCCESS: &str = "#4CAF50";
 const IMAGE_SIZE: i32 = 16;
 const CONTAINER_GAP: i32 = 6;
 
-pub fn ops(
-    ctx: &Context,
-    stats: Option<&Stats>,
-    error: Option<&str>,
-) -> Vec<Op> {
-    let (label, icon) = if ctx.config_bool("follow_accent", true) {
+/// Label color and icon path: accent-tinted with accent following on, the
+/// bundled fill and icon with it off. Resolved only by the branches that
+/// draw them, so hidden and complete refreshes never touch the icon memo.
+fn colors(ctx: &Context) -> (&'static str, String) {
+    if ctx.config_bool("follow_accent", true) {
         let accent = ctx
             .color(ACCENT_ROLE)
             .and_then(Value::as_str)
@@ -38,14 +37,23 @@ pub fn ops(
         (ACCENT_ROLE, tinted_icon(ctx, accent))
     } else {
         (ICON_FILL, ICON_SOURCE.to_owned())
-    };
+    }
+}
+pub fn ops(
+    ctx: &Context,
+    stats: Option<&Stats>,
+    error: Option<&str>,
+) -> Vec<Op> {
     let complete = stats.is_some_and(|current| current.due() == 0);
     if complete && error.is_none() && ctx.config_bool("hide_on_complete", false)
     {
         return hidden();
     }
     let children = match stats {
-        None => vec![image(&icon), ui::label(json!({ "text": PLACEHOLDER }))],
+        None => {
+            let icon = colors(ctx).1;
+            vec![image(&icon), ui::label(json!({ "text": PLACEHOLDER }))]
+        }
         Some(current) if current.due() == 0 => {
             vec![ui::node(
                 "glyph",
@@ -61,6 +69,7 @@ pub fn ops(
             {
                 return hidden();
             }
+            let (label, icon) = colors(ctx);
             let mut children = Vec::with_capacity(2);
             if !ctx.config_bool("hide_icon", false) {
                 children.push(image(&icon));

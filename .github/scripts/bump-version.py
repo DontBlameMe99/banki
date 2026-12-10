@@ -59,7 +59,7 @@ def write_version(path, version):
 
 
 def main(argv):
-    if len(argv) < 2:
+    if len(argv) != 2:
         raise SystemExit(f"usage: {Path(argv[0]).name} <{'|'.join(BUMP_KINDS)}>")
     kind = argv[1]
     if kind not in BUMP_KINDS:

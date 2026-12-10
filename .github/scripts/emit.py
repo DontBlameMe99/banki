@@ -173,31 +173,11 @@ UNUSED_CALLBACK_EVENTS = (
     "refresh_clicked", "settings_clicked", "open_settings", "close_panel",
 )
 
-# Callbacks that forward a payload rather than a bare event, so they need their
-# own pattern. The labels only feed the error message.
-UNUSED_CALLBACK_PATTERNS = (
-    (
-        r'^function onScroll\([^\n]*bridge\.call\("scroll",[^\n]*\n',
-        "scroll",
-    ),
-    (r'^function onHover\([^\n]*bridge\.call\("hover",[^\n]*\n', "hover"),
-    (r'^function onKey\([^\n]*bridge\.call\("key",[^\n]*\n', "key"),
-    (r'^function onOpen\([^\n]*bridge\.call\("open",[^\n]*\n', "open"),
-    (r'^function onExit\([^\n]*bridge\.call\("exit",[^\n]*\n', "exit"),
-    (r'^function onFrameTick\([^\n]*bridge\.call\("frame",[^\n]*\n', "frame"),
-    (
-        r'^function onAudioSpectrum\([^\n]*bridge\.call\("audio_spectrum"[^\n]*\n',
-        "audio_spectrum",
-    ),
-    (
-        r'^function onActivate\([^\n]*bridge\.call\("activate",[^\n]*\n',
-        "activate",
-    ),
-    (r'^function onSearch\([^\n]*bridge\.call\("search",[^\n]*\n', "search"),
-    (
-        r'^function onSearchChange\([^\n]*bridge\.call\("search_change",[^\n]*\n',
-        "search_change",
-    ),
+# Events whose generated callback forwards a payload instead of a bare
+# event, so they need the payload-shaped pattern in `strip_unused_callbacks`.
+PAYLOAD_CALLBACK_EVENTS = (
+    "scroll", "hover", "key", "open", "exit", "frame", "audio_spectrum",
+    "activate", "search", "search_change",
 )
 
 # Lines the official validator rejects: color roles and setting paths that no
@@ -268,8 +248,6 @@ def add_nolint_headers(root):
     """Add NOLINT_HEADER under the directive line of every generated entry."""
     for entry in sorted(root.glob(ENTRY_LUAU_GLOB)):
         text = entry.read_text()
-        if NOLINT_HEADER in text:
-            continue
         lines = text.splitlines()
         lines.insert(1, NOLINT_HEADER)
         entry.write_text("\n".join(lines) + "\n")
@@ -279,8 +257,9 @@ def strip_unused_callbacks(text):
     """Drop callbacks the widget never sets, so luau-lsp reports no dead code."""
     for event in UNUSED_CALLBACK_EVENTS:
         text = drop_callback(text, unused_event_pattern(event), event)
-    for pattern, label in UNUSED_CALLBACK_PATTERNS:
-        text = drop_callback(text, pattern, label)
+    for event in PAYLOAD_CALLBACK_EVENTS:
+        pattern = rf'^function \w+\([^\n]*bridge\.call\("{event}",[^\n]*\n'
+        text = drop_callback(text, pattern, event)
     return replace_once(
         text, ON_QUERY_CALLBACK, "", "generated entry no longer defines onQuery"
     )
@@ -293,44 +272,24 @@ def patch_entry(path, entry_id):
     setup = find_line_starting_with(text, "bridge.setup(")
     require(setup is not None, "generated entry no longer sets up the bridge")
     # The entry owns the timer so a failed first helper response cannot strand it.
-    text = text.replace(setup, setup + "\n" + SAMPLE_TIMER_LUAU, 1)
-
-    text = replace_once(
-        text,
-        RENDER_ON_LOAD,
-        WAITING_RENDER_LUAU + "\nsample()",
-        "generated entry no longer loads the render",
-    )
-    text = replace_once(
-        text,
-        UPDATE_CALLBACK,
-        "function update() sample() end",
-        "generated entry no longer updates on the timer",
-    )
-    text = replace_once(
-        text,
-        IPC_CALLBACK,
-        IPC_ROUTER_LUAU,
-        "generated entry no longer forwards IPC",
-    )
-    text = replace_once(
-        text,
-        CONFIG_CHANGED_CALLBACK,
-        CONFIG_CHANGED_LUAU,
-        "generated entry no longer has onConfigChanged",
-    )
-    text = replace_once(
-        text,
-        LEFT_CLICK_CALLBACK,
-        LEFT_CLICK_LUAU,
-        "generated entry no longer has onClick",
-    )
-    text = replace_once(
-        text,
-        RIGHT_CLICK_CALLBACK,
-        right_click_luau(entry_id),
-        "generated entry no longer has onRightClick",
-    )
+    replacements = [
+        (setup, setup + "\n" + SAMPLE_TIMER_LUAU,
+         "generated entry no longer sets up the bridge"),
+        (RENDER_ON_LOAD, WAITING_RENDER_LUAU + "\nsample()",
+         "generated entry no longer loads the render"),
+        (UPDATE_CALLBACK, "function update() sample() end",
+         "generated entry no longer updates on the timer"),
+        (IPC_CALLBACK, IPC_ROUTER_LUAU,
+         "generated entry no longer forwards IPC"),
+        (CONFIG_CHANGED_CALLBACK, CONFIG_CHANGED_LUAU,
+         "generated entry no longer has onConfigChanged"),
+        (LEFT_CLICK_CALLBACK, LEFT_CLICK_LUAU,
+         "generated entry no longer has onClick"),
+        (RIGHT_CLICK_CALLBACK, right_click_luau(entry_id),
+         "generated entry no longer has onRightClick"),
+    ]
+    for old, new, message in replacements:
+        text = replace_once(text, old, new, message)
     path.write_text(strip_unused_callbacks(text))
 
 
@@ -338,8 +297,9 @@ def patch_bridge(path):
     """Drop retired roles and settings, then fix the generated cache key."""
     text = path.read_text()
     for line in RETIRED_BRIDGE_LINES:
-        require(line in text, f"generated bridge no longer contains {line.strip()}")
-        text = text.replace(line, "")
+        text = replace_once(
+            text, line, "", f"generated bridge no longer contains {line.strip()}"
+        )
     require(
         text.count(SNAPSHOT_START) == 1 and text.count(SNAPSHOT_END) == 1,
         "generated bridge snapshot changed",
@@ -357,10 +317,10 @@ def copy_thumbnail():
 
 def main(argv):
     helper = Path(argv[1]) if len(argv) > 1 else Path(DEFAULT_HELPER)
+    subprocess.run([str(ROOT / helper), *HELPER_EMIT_ARGS], check=True, cwd=ROOT)
+
     manifest = tomllib.loads((ROOT / PLUGIN_MANIFEST).read_text())
     entry_id = f"{manifest['id']}:{manifest['widget'][0]['id']}"
-
-    subprocess.run([str(ROOT / helper), *HELPER_EMIT_ARGS], check=True, cwd=ROOT)
 
     copy_thumbnail()
     add_nolint_headers(ROOT)
