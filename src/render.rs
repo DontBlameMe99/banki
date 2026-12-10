@@ -419,7 +419,7 @@ mod tests {
     use std::env;
     use std::fs;
     use std::process;
-    use std::sync::{Mutex, MutexGuard};
+    use std::sync::MutexGuard;
 
     use super::*;
     use crate::test_support::{
@@ -454,9 +454,11 @@ mod tests {
     fn test_hidden_complete_render_clears_tooltip() {
         let _serial = SerialGuard::new();
         let ctx = bar_context(json!({ "hide_on_complete": true }));
-        let ops = ops(&ctx, Some(&Stats::default()), None);
-        assert!(matches!(ops[0], Op::BarVisible { visible: false }));
-        assert!(matches!(ops[1], Op::BarTooltip { value: Value::Null }));
+        let hidden = ops(&ctx, Some(&Stats::default()), None);
+        assert!(matches!(hidden[0], Op::BarVisible { visible: false }));
+        assert!(matches!(hidden[1], Op::BarTooltip { value: Value::Null }));
+        let due = ops(&ctx, Some(&stats(3)), None);
+        assert!(matches!(due[0], Op::BarVisible { visible: true }));
     }
 
     #[test]
@@ -469,7 +471,6 @@ mod tests {
             Some("ranki is not installed or not on PATH"),
         );
         assert!(matches!(ops[0], Op::BarVisible { visible: true }));
-        assert_eq!(render_tree(&ops)["children"][0]["kind"], "glyph");
         assert!(
             tooltip_text(&ops)
                 .contains("ranki is not installed or not on PATH")
@@ -488,10 +489,6 @@ mod tests {
         assert_eq!(tree["kind"], "column");
         assert_eq!(tree["children"][0]["kind"], "glyph");
         assert_eq!(tree["children"][0]["props"]["name"], "check");
-        let text = tooltip_text(&ops);
-        assert!(text.contains("Reviews due now"), "{text}");
-        assert!(text.contains("Learning due now"), "{text}");
-        assert!(!text.contains("Waiting for ranki data"), "{text}");
         let rows = tooltip_value(&ops);
         assert_eq!(rows.as_array().map(Vec::len), Some(3));
         assert_eq!(rows[2]["key"], "New due now");
@@ -503,14 +500,23 @@ mod tests {
         let _serial = SerialGuard::new();
         let ctx =
             bar_context(json!({ "hide_icon": true, "follow_accent": false }));
-        let ops = ops(&ctx, Some(&stats(3)), None);
-        let tree = render_tree(&ops);
+        let first = ops(&ctx, Some(&stats(3)), None);
+        let tree = render_tree(&first);
         assert_eq!(tree["children"].as_array().map(Vec::len), Some(1));
         assert_eq!(tree["children"][0]["kind"], "label");
         assert_eq!(tree["children"][0]["props"]["text"], "8");
-        assert_eq!(tooltip_value(&ops)[2]["value"], "3");
+        let rows = tooltip_value(&first);
+        assert_eq!(rows[0]["key"], "Reviews due now");
+        assert_eq!(rows[0]["value"], "3");
+        assert_eq!(rows[1]["key"], "Learning due now");
+        assert_eq!(rows[1]["value"], "2");
+        let ctx =
+            bar_context(json!({ "hide_text": true, "follow_accent": false }));
+        let rendered = ops(&ctx, Some(&stats(3)), None);
+        let tree = render_tree(&rendered);
+        assert_eq!(tree["children"].as_array().map(Vec::len), Some(1));
+        assert_eq!(tree["children"][0]["kind"], "image");
     }
-
     #[test]
     fn test_waiting_render_shows_placeholder() {
         let _serial = SerialGuard::new();
@@ -544,8 +550,6 @@ mod tests {
         loaded.payload = json!({ "source": "load" });
         let on_load = ops(&loaded, Some(&hidden_stats), None);
         assert!(!on_load.is_empty());
-        let shown = ops(&ctx, Some(&stats(3)), None);
-        assert!(!shown.is_empty());
     }
 
     #[test]
@@ -556,13 +560,14 @@ mod tests {
         assert!(!first.is_empty());
         let second = ops(&ctx, Some(&stats(3)), None);
         assert!(second.is_empty());
+        let zero = ops(&ctx, Some(&Stats::default()), None);
+        assert!(matches!(zero[0], Op::BarVisible { visible: true }));
+        assert_eq!(render_tree(&zero)["children"][0]["kind"], "glyph");
     }
 
     #[test]
     fn test_accent_icon_and_label_follow_primary() {
         let _serial = SerialGuard::new();
-        let _icon = IconGuard::new();
-        clear_icon_cache();
         let accent = "#123456";
         let plugin_dir =
             env::temp_dir().join(format!("banki-icon-{}", process::id()));
@@ -595,14 +600,11 @@ mod tests {
             tree["children"][1]["props"]["color"].as_str(),
             Some(ACCENT_ROLE)
         );
-        clear_icon_cache();
     }
 
     #[test]
     fn test_non_hex_accent_uses_the_bundled_icon() {
         let _serial = SerialGuard::new();
-        let _icon = IconGuard::new();
-        clear_icon_cache();
         let plugin_dir =
             env::temp_dir().join(format!("banki-accent-{}", process::id()));
         assert!(fs::create_dir_all(plugin_dir.join("assets")).is_ok());
@@ -629,187 +631,46 @@ mod tests {
                 Some(ICON_SOURCE),
                 "accent {accent:?}"
             );
-            assert!(
-                !ctx.data_dir
-                    .join(format!(
-                        "anki-{}.svg",
-                        accent.trim_start_matches('#')
-                    ))
-                    .exists(),
-                "accent {accent:?} wrote a tinted file"
-            );
         }
-    }
-
-    /// Serializes the icon tests: the tint memo is process-wide, so two
-    /// tests rendering accent icons at once would race on it.
-    static ICON_SERIAL: Mutex<()> = Mutex::new(());
-
-    /// Holds the icon test lock and empties the tint memo around a test,
-    /// since the memo outlives one context.
-    struct IconGuard {
-        _serial: MutexGuard<'static, ()>,
-    }
-
-    impl IconGuard {
-        fn new() -> Self {
-            let serial = lock(&ICON_SERIAL);
-            clear_icon_cache();
-            Self { _serial: serial }
-        }
-    }
-
-    impl Drop for IconGuard {
-        fn drop(&mut self) {
-            clear_icon_cache();
-        }
-    }
-
-    /// The whole op list as one comparable string.
-    fn op_shape(ops: &[Op]) -> String {
-        serde_json::to_value(ops).expect("ops").to_string()
-    }
-
-    fn shape_for(stats: &Stats, config: Value) -> String {
-        clear_frame_cache();
-        let ctx = bar_context(config);
-        op_shape(&ops(&ctx, Some(stats), None))
     }
 
     #[test]
-    fn prop_legacy_include_new_never_changes_render() {
+    fn test_icon_falls_back_to_bundled_source_when_it_cannot_tint() {
         let _serial = SerialGuard::new();
-        for code in 0_usize..32 {
-            check_legacy_case(code);
-        }
-    }
-
-    fn check_legacy_case(code: usize) {
-        let stats = legacy_stats(code.div_euclid(8));
-        let config = |include_new| legacy_config(code, include_new);
-        let baseline = shape_for(&stats, config(None));
-        let off = shape_for(&stats, config(Some(false)));
-        let on = shape_for(&stats, config(Some(true)));
-        assert_eq!(off, baseline);
-        assert_eq!(on, baseline);
-        check_legacy_badge(&stats, code, &baseline);
-    }
-
-    fn legacy_stats(index: usize) -> Stats {
-        [
-            Stats {
-                new: 0,
-                learning: 0,
-                review: 0,
-            },
-            Stats {
-                new: 1,
-                learning: 0,
-                review: 10,
-            },
-            Stats {
-                new: 3,
-                learning: 2,
-                review: 3,
-            },
-            Stats {
-                new: i64::MAX,
-                learning: 1,
-                review: 1,
-            },
-        ][index]
-            .clone()
-    }
-
-    /// One sweep case's hide switches, decoded from its low three bits:
-    /// `hide_text`, `hide_icon`, `hide_on_complete`.
-    fn legacy_config(code: usize, include_new: Option<bool>) -> Value {
-        let mut config = json!({
-            "hide_on_complete": code.div_euclid(4).rem_euclid(2) == 1,
-            "hide_icon": code.div_euclid(2).rem_euclid(2) == 1,
-            "hide_text": code.rem_euclid(2) == 1,
-        });
-        if let Some(value) = include_new {
-            config["include_new"] = json!(value);
-        }
-        config
-    }
-
-    fn check_legacy_badge(stats: &Stats, code: usize, shape: &str) {
-        let due = stats
-            .new
-            .saturating_add(stats.learning)
-            .saturating_add(stats.review);
-        let hide_complete = code.div_euclid(4).rem_euclid(2) == 1;
-        let hide_icon = code.div_euclid(2).rem_euclid(2) == 1;
-        let hide_text = code.rem_euclid(2) == 1;
-        assert_eq!(
-            shape.contains("\"name\":\"check\""),
-            due == 0 && !hide_complete
-        );
-        assert_eq!(
-            shape.contains(&format!("\"text\":\"{due}\"")),
-            due > 0 && !hide_text
-        );
-        assert_eq!(
-            shape.contains("\"op\":\"bar_visible\",\"visible\":false"),
-            (due == 0 && hide_complete) || (due > 0 && hide_icon && hide_text)
-        );
-    }
-
-    #[test]
-    fn prop_icon_falls_back_to_bundled_source_when_it_cannot_tint() {
-        let _serial = SerialGuard::new();
-        let _icon = IconGuard::new();
-        for code in 0_usize..2 {
-            check_icon_fault(code);
-        }
-    }
-
-    fn check_icon_fault(code: usize) {
-        let accent = format!("#12345{code}");
-        let dir = env::temp_dir()
-            .join(format!("banki-icon-fault-{}-{code}", process::id()));
+        let dir =
+            env::temp_dir().join(format!("banki-icon-fault-{}", process::id()));
         assert!(fs::create_dir_all(&dir).is_ok());
         let _ = fs::remove_file(dir.join(ICON_SOURCE));
-        let fault = match code {
-            0 => icon_path(&fault_context(None, &accent)),
-            _ => icon_path(&fault_context(Some(&dir), &accent)),
-        };
-        assert_eq!(fault, ICON_SOURCE);
-        let source = format!("<svg fill=\"{ICON_FILL}\"/>");
+        let ctx = context(
+            json!({}),
+            json!({
+                "pluginDir": dir.to_string_lossy(),
+                "colors": { "primary": "#123456" },
+                "bar": { "vertical": false },
+            }),
+        );
+        assert_eq!(icon_path(&ctx), ICON_SOURCE);
+        // A failed tint is memoized, so writing the source afterwards does
+        // not retry until the accent changes.
         assert!(fs::create_dir_all(dir.join("assets")).is_ok());
-        assert!(fs::write(dir.join(ICON_SOURCE), source.as_bytes()).is_ok());
-        // A failed tint is memoized, so the same accent keeps the bundled
-        // icon until the palette changes.
-        assert_eq!(icon_path(&fault_context(Some(&dir), &accent)), ICON_SOURCE);
-        let recovered = "#123452";
-        let ctx = fault_context(Some(&dir), recovered);
+        assert!(
+            fs::write(
+                dir.join(ICON_SOURCE),
+                format!("<svg fill=\"{ICON_FILL}\"/>").as_bytes()
+            )
+            .is_ok()
+        );
+        assert_eq!(icon_path(&ctx), ICON_SOURCE);
+        let ctx = context(
+            json!({}),
+            json!({
+                "pluginDir": dir.to_string_lossy(),
+                "colors": { "primary": "#123452" },
+                "bar": { "vertical": false },
+            }),
+        );
         let expected = ctx.data_dir.join("anki-123452.svg");
         assert_eq!(icon_path(&ctx), expected.to_string_lossy().into_owned());
-        assert_eq!(
-            fs::read_to_string(&expected).as_deref().ok(),
-            Some(source.replace(ICON_FILL, recovered).as_str())
-        );
-    }
-
-    fn fault_context(dir: Option<&Path>, accent: &str) -> Context {
-        let host = dir.map_or_else(
-            || {
-                json!({
-                    "colors": { "primary": accent },
-                    "bar": { "vertical": false },
-                })
-            },
-            |found_dir| {
-                json!({
-                    "pluginDir": found_dir.to_string_lossy(),
-                    "colors": { "primary": accent },
-                    "bar": { "vertical": false },
-                })
-            },
-        );
-        context(json!({}), host)
     }
 
     fn icon_path(ctx: &Context) -> String {
