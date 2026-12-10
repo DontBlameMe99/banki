@@ -181,7 +181,7 @@ PAYLOAD_CALLBACK_EVENTS = (
 )
 
 # Lines the official validator rejects: color roles and setting paths that no
-# longer exist, and the clipboard binding that shadows a built-in.
+# longer exist.
 RETIRED_BRIDGE_LINES = (
     '  "surface_variant",\n',
     '  "outline",\n',
@@ -189,7 +189,6 @@ RETIRED_BRIDGE_LINES = (
     '  "shell.language",\n',
     '  "general.language",\n',
     '  "desktop_widgets.widget",\n',
-    '  clipboard = invoke(noctalia, "clipboardText"),\n',
 )
 
 # The generated cache key hashes the whole host snapshot; the validator rejects
@@ -199,9 +198,9 @@ SNAPSHOT_END = "\nend\n\nlocal function sameValue"
 AFTER_SNAPSHOT = "\n\nlocal function sameValue"
 SNAPSHOT_LUAU = """local function snapshot()
   return {}, {
-    pluginDir = invoke(noctalia, "pluginDir"),
-    bar = { vertical = invoke(barWidget, "isVertical") },
-    colors = { primary = invoke(noctalia, "getColor", "primary") },
+    pluginDir = callFn(noctalia.pluginDir),
+    bar = { vertical = callFn(barWidget and barWidget.isVertical) },
+    colors = { primary = callFn(noctalia.getColor, "primary") },
   }
 end"""
 
