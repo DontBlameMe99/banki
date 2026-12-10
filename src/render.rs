@@ -136,12 +136,16 @@ impl IconCache {
 
     /// Path of the icon tinted with `accent`.
     ///
-    /// The bundled source is returned untouched for `ICON_FILL`, and whenever
-    /// the host has no `pluginDir` or the tinted copy cannot be written, so the
-    /// bar always has an image to draw. The lock is held across the read and
-    /// the write: two refreshes must not interleave on the same file.
+    /// The bundled source is returned untouched for `ICON_FILL` in any
+    /// letter case, for an accent that is not a `#` hex color, and whenever
+    /// the host has no `pluginDir` or the tinted copy cannot be written, so
+    /// the bar always has an image to draw. A failed tint is memoized like
+    /// a successful one, so a refresh retries only when the palette
+    /// changes instead of failing a read and a write on every render. The
+    /// lock is held across the read and the write: two refreshes must not
+    /// interleave on the same file.
     fn path(&self, ctx: &Context, accent: &str) -> String {
-        if accent == ICON_FILL {
+        if accent.eq_ignore_ascii_case(ICON_FILL) || !is_hex_color(accent) {
             return ICON_SOURCE.to_owned();
         }
         let mut memo = lock(&self.last);
@@ -150,9 +154,8 @@ impl IconCache {
         {
             return path.clone();
         }
-        let Some(path) = Self::tinted(ctx, accent) else {
-            return ICON_SOURCE.to_owned();
-        };
+        let path =
+            Self::tinted(ctx, accent).unwrap_or_else(|| ICON_SOURCE.to_owned());
         *memo = Some((accent.to_owned(), path.clone()));
         path
     }
@@ -174,6 +177,18 @@ impl IconCache {
     fn clear(&self) {
         *lock(&self.last) = None;
     }
+}
+
+/// Whether `accent` is a `#` hex color with 3, 4, 6, or 8 digits. The host
+/// reports palette colors in that shape, and the tint substitutes the accent
+/// verbatim into the SVG fill and filename, so anything else would write an
+/// invalid fill or a filename that escapes the data dir.
+fn is_hex_color(accent: &str) -> bool {
+    let Some(digits) = accent.strip_prefix('#') else {
+        return false;
+    };
+    matches!(digits.len(), 3 | 4 | 6 | 8)
+        && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// Render context for one refresh: what the ops are built from.
@@ -216,7 +231,12 @@ impl Render<'_> {
     }
 
     /// The due count, with the icon and the label each hidden on request.
+    /// Hiding both leaves nothing to draw, so the widget hides entirely
+    /// instead of showing an empty container.
     fn counts(&self, stats: &Stats, error: Option<&str>) -> Vec<Op> {
+        if self.settings.hide_icon && self.settings.hide_text {
+            return hidden();
+        }
         let mut children = Vec::with_capacity(2);
         if !self.settings.hide_icon {
             children.push(image(&self.colors.icon));
@@ -521,5 +541,61 @@ mod tests {
         let text = rows.to_string();
         assert!(!text.contains("Completed today"));
         assert!(!text.contains("Total today"));
+    }
+
+    #[test]
+    fn test_hiding_icon_and_text_hides_the_widget() {
+        let ctx = context(
+            json!({ "hide_icon": true, "hide_text": true }),
+            json!({ "bar": { "vertical": false } }),
+        );
+
+        let ops = ops(&ctx, View::new(Some(&stats(3)), None));
+
+        assert!(matches!(ops[0], Op::BarVisible { visible: false }));
+        assert!(!ops.iter().any(|op| matches!(op, Op::BarRender { .. })));
+    }
+
+    #[test]
+    fn test_non_hex_accent_uses_the_bundled_icon() {
+        let _icon = IconGuard::new();
+        let plugin_dir =
+            env::temp_dir().join(format!("banki-accent-{}", process::id()));
+        assert!(fs::create_dir_all(plugin_dir.join("assets")).is_ok());
+        assert!(
+            fs::write(
+                plugin_dir.join(ICON_SOURCE),
+                format!("<svg fill=\"{ICON_FILL}\"/>")
+            )
+            .is_ok()
+        );
+
+        for accent in ["primary", "", "../../evil", "#80c2ee", "##123456"] {
+            let ctx = context(
+                json!({}),
+                json!({
+                    "pluginDir": plugin_dir.to_string_lossy(),
+                    "colors": { "primary": accent },
+                    "bar": { "vertical": false },
+                }),
+            );
+            let ops = ops(&ctx, View::new(Some(&stats(3)), None));
+            let tree = render_tree(&ops);
+
+            assert_eq!(
+                tree["children"][0]["props"]["path"].as_str(),
+                Some(ICON_SOURCE),
+                "accent {accent:?}"
+            );
+            assert!(
+                !ctx.data_dir
+                    .join(format!(
+                        "anki-{}.svg",
+                        accent.trim_start_matches('#')
+                    ))
+                    .exists(),
+                "accent {accent:?} wrote a tinted file"
+            );
+        }
     }
 }

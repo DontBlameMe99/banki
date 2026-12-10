@@ -61,7 +61,7 @@ end
 watchShellSettings()
 local function refreshInterval()
   local seconds = tonumber(noctalia.getConfig("refresh_seconds")) or 600
-  noctalia.setUpdateInterval(math.max(seconds, 5) * 1000)
+  noctalia.setUpdateInterval(math.min(math.max(math.floor(seconds), 5), 1195) * 1000)
 end
 refreshInterval()
 

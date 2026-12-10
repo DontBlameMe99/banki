@@ -123,7 +123,10 @@ struct Parsed {
 
 impl Parsed {
     /// Reads one whitespace-separated `key=value` token. Unknown keys and
-    /// tokens without `=` are ignored, and a repeated key keeps its last value.
+    /// tokens without `=` are ignored, and a repeated key keeps its last
+    /// value. An invalid value for a known key fails the whole parse even
+    /// when a later token repeats the key with a valid value, so the first
+    /// invalid occurrence is the error reported.
     fn record(&mut self, token: &str) -> Result<()> {
         let Some((key, value)) = token.split_once('=') else {
             return Ok(());
@@ -315,5 +318,97 @@ mod tests {
                 "ranki stats did not report new, learning, review, and total"
             );
         }
+    }
+
+    #[test]
+    fn test_parse_rejects_invalid_duplicate_wherever_it_appears() {
+        for stdout in [
+            "new=abc new=7 learning=2 review=3 total=9",
+            "new=7 new=abc learning=2 review=3 total=9",
+        ] {
+            assert_eq!(
+                parse(stdout).expect_err("invalid duplicate").to_string(),
+                "invalid new count from ranki: abc"
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_rejects_negative_and_overflowing_counts() {
+        for stdout in [
+            "new=1 learning=-2 review=3 total=9",
+            "new=1 learning=2 review=-3 total=9",
+            "new=1 learning=2 review=3 total=-9",
+            "new=99999999999999999999 learning=2 review=3 total=9",
+            "new=1 learning=2 review=3 total=99999999999999999999",
+        ] {
+            assert!(parse(stdout).is_err(), "{stdout}");
+        }
+    }
+
+    #[test]
+    fn test_due_saturates_instead_of_wrapping() {
+        let stats = Stats {
+            new: i64::MAX,
+            learning: i64::MAX,
+            review: i64::MAX,
+        };
+
+        assert_eq!(stats.due(), i64::MAX);
+    }
+
+    #[test]
+    fn test_sample_error_precedence_under_simultaneous_faults() {
+        let timed_out = parse_sample(Sample {
+            stdout: &[0xff],
+            stderr: "",
+            exit_code: 127,
+            status: Status::TimedOut,
+        })
+        .expect_err("timeout wins");
+        let truncated = parse_sample(Sample {
+            stdout: &[0xff],
+            stderr: "",
+            exit_code: 1,
+            status: Status::Truncated,
+        })
+        .expect_err("truncation wins over exit code");
+        let exited = parse_sample(Sample {
+            stdout: &[0xff],
+            stderr: "boom",
+            exit_code: 1,
+            status: Status::Complete,
+        })
+        .expect_err("exit code wins over UTF-8");
+
+        assert_eq!(timed_out.to_string(), "ranki stats timed out");
+        assert_eq!(truncated.to_string(), "ranki stats output was truncated");
+        assert_eq!(exited.to_string(), "ranki stats failed: boom");
+    }
+
+    #[test]
+    fn test_missing_ranki_with_stderr_reports_the_stderr() {
+        let error = parse_sample(Sample {
+            stdout: b"",
+            stderr: "shellenum failed",
+            exit_code: 127,
+            status: Status::Complete,
+        })
+        .expect_err("failed sample");
+
+        assert_eq!(error.to_string(), "ranki stats failed: shellenum failed");
+    }
+
+    #[test]
+    fn test_success_ignores_stderr_and_lenient_count_spellings() {
+        let stats = parse_sample(Sample {
+            stdout: b"new=+7 learning=007 review=3 total=9",
+            stderr: "a warning ranki printed anyway",
+            exit_code: 0,
+            status: Status::Complete,
+        })
+        .expect("stats");
+
+        assert_eq!(stats.due(), 17);
     }
 }

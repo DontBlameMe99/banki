@@ -179,3 +179,15 @@ fn test_sample_payload_flags_and_bytes_are_honored() {
             .contains("ranki is not installed or not on PATH")
     );
 }
+
+#[test]
+fn test_empty_error_payload_falls_back_to_a_message() {
+    let _isolated = Isolated::new();
+    for error in ["", "   "] {
+        let ops = sample_payload(json!({ "event": "sample", "error": error }));
+        assert!(
+            tooltip_text(&ops).contains("ranki stats failed"),
+            "error {error:?}"
+        );
+    }
+}
