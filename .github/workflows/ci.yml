@@ -66,6 +66,9 @@ jobs:
       - name: Check the catalog matches the manifest
         run: python3 .github/scripts/check-catalog.py
 
+      - name: Check static invariants
+        run: python3 .github/scripts/test_invariants.py
+
       - name: Check licenses and advisories
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
