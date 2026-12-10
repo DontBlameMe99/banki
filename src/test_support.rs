@@ -4,7 +4,7 @@ use std::process;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use noctalia_rs::{Context, Op, Parts};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -17,33 +17,20 @@ pub fn render_tree(ops: &[Op]) -> Value {
     panic!("render op");
 }
 
-pub fn tooltip_text(ops: &[Op]) -> String {
+pub fn tooltip_value(ops: &[Op]) -> Value {
     for op in ops {
         if let Op::BarTooltip { value } = op {
-            return value.to_string();
+            return value.clone();
         }
     }
     panic!("tooltip op");
 }
 
-fn translations() -> Value {
-    let mut root = Map::new();
-    for (key, value) in crate::TRANSLATIONS {
-        let mut node = &mut root;
-        let mut parts = key.split('.');
-        let leaf = parts.next_back().expect("translation key");
-        for part in parts {
-            let entry = node
-                .entry(part)
-                .or_insert_with(|| Value::Object(Map::new()));
-            node = entry.as_object_mut().expect("translation object");
-        }
-        node.insert(leaf.to_owned(), Value::from(*value));
-    }
-    Value::Object(root)
+pub fn tooltip_text(ops: &[Op]) -> String {
+    tooltip_value(ops).to_string()
 }
 
-/// A render event with an empty state and its own data dir.
+/// A render event with its own data dir and the plugin's real translations.
 pub fn context(config: Value, host: Value) -> Context {
     let unique = NEXT.fetch_add(1, Ordering::Relaxed);
     let dir =
@@ -59,6 +46,11 @@ pub fn context(config: Value, host: Value) -> Context {
             host,
             data_dir: dir,
         },
-        translations(),
+        crate::plugin_with_translations().translations_value(),
     )
+}
+
+/// A horizontal-bar context, which is what most tests render against.
+pub fn bar_context(config: Value) -> Context {
+    context(config, json!({ "bar": { "vertical": false } }))
 }
