@@ -10,10 +10,9 @@ PACKAGES, so the requirement is widened to the new major.minor while
 Exit codes:
     0  Cargo.toml and Cargo.lock now pin the requested release; prints one
        summary line naming the pinned version and the requirement
-    1  bad usage, a version that is not `X.Y.Z`, or a crate missing from
-       Cargo.toml (the reason goes to stderr)
-    1.. cargo update's own exit status, if the crates.io update fails, because
-       the subprocess is called with `check=True`
+    1  bad usage, a version that is not `X.Y.Z`, a crate missing from
+       Cargo.toml, or a failed `cargo update` (the reason goes to stderr;
+       a failed update exits 1 with a traceback from `check=True`)
 """
 
 import re
@@ -35,18 +34,14 @@ def die(message):
     raise SystemExit(message)
 
 
-def requirement_pattern(package):
-    """Match the manifest line that requires `package`, capturing its key."""
-    return re.compile(rf'^({re.escape(package)}\s*=\s*)"[^"]+"$', re.MULTILINE)
-
-
 def pin_requirement(text, package, requirement):
     """Set `package`'s requirement in manifest `text` to `requirement`."""
-    pattern = requirement_pattern(package)
+    pattern = re.compile(
+        rf'^({re.escape(package)}\s*=\s*)"[^"]+"$', re.MULTILINE
+    )
     if not pattern.search(text):
         die(f"missing dependency: {package}")
     return pattern.sub(rf'\1"{requirement}"', text, count=1)
-
 
 def main(argv):
     if len(argv) != 2:
@@ -62,12 +57,11 @@ def main(argv):
         text = pin_requirement(text, package, requirement)
     MANIFEST.write_text(text)
 
+    args = ["cargo", "update"]
     for package in PACKAGES:
-        subprocess.run(
-            ["cargo", "update", "-p", package, "--precise", version],
-            check=True,
-        )
-
+        args += ["-p", package]
+    args += ["--precise", version]
+    subprocess.run(args, check=True)
     print(f"noctalia-rs {version} pinned in Cargo.lock ({requirement} range)")
     return 0
 
