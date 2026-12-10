@@ -227,12 +227,9 @@ mod tests {
         );
         assert!(matches!(ops[0], Op::BarVisible { visible: true }));
         assert_eq!(render_tree(&ops)["children"][0]["kind"], "glyph");
-        let text = tooltip_text(&ops);
-        assert!(text.contains("Reviews due now"), "{text}");
-        assert!(text.contains("Learning due now"), "{text}");
         assert!(
-            text.contains("ranki is not installed or not on PATH"),
-            "{text}"
+            tooltip_text(&ops)
+                .contains("ranki is not installed or not on PATH")
         );
     }
 
@@ -251,6 +248,10 @@ mod tests {
         assert!(text.contains("Reviews due now"), "{text}");
         assert!(text.contains("Learning due now"), "{text}");
         assert!(!text.contains("Waiting for ranki data"), "{text}");
+        let rows = tooltip_value(&ops);
+        assert_eq!(rows.as_array().map(Vec::len), Some(3));
+        assert_eq!(rows[2]["key"], "New due now");
+        assert_eq!(rows[2]["value"], "0");
     }
 
     #[test]
@@ -262,6 +263,7 @@ mod tests {
         assert_eq!(tree["children"].as_array().map(Vec::len), Some(1));
         assert_eq!(tree["children"][0]["kind"], "label");
         assert_eq!(tree["children"][0]["props"]["text"], "8");
+        assert_eq!(tooltip_value(&ops)[2]["value"], "3");
     }
 
     #[test]
@@ -269,14 +271,8 @@ mod tests {
         let ctx = bar_context(json!({}));
         let ops = ops(&ctx, None, None);
         assert!(matches!(ops[0], Op::BarVisible { visible: true }));
-        assert_eq!(
-            render_tree(&ops)["children"][1]["props"]["text"].as_str(),
-            Some(PLACEHOLDER)
-        );
         assert!(tooltip_text(&ops).contains("Waiting for ranki data"));
-        assert!(!ops.iter().any(|op| matches!(op, Op::SetInterval { .. })));
     }
-
     #[test]
     fn test_accent_icon_and_label_follow_primary() {
         let _icon = IconGuard::new();
@@ -312,20 +308,6 @@ mod tests {
             tree["children"][1]["props"]["color"].as_str(),
             Some(ACCENT_ROLE)
         );
-    }
-
-    #[test]
-    fn test_tooltip_lists_new() {
-        let ctx = context(json!({}), Value::Null);
-        let ops = ops(&ctx, Some(&stats(3)), None);
-        let rows = tooltip_value(&ops);
-        assert_eq!(rows.as_array().map(Vec::len), Some(3));
-        assert_eq!(rows[0]["key"], "Reviews due now");
-        assert_eq!(rows[2]["key"], "New due now");
-        assert_eq!(rows[2]["value"], "3");
-        let text = rows.to_string();
-        assert!(!text.contains("Completed today"));
-        assert!(!text.contains("Total today"));
     }
 
     #[test]

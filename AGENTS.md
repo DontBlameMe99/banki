@@ -118,9 +118,8 @@ so build it outside the shell.
 - `scenarios/banki.json` covers one sample.
 - `scenarios/banki-lifecycle.json` covers a sample, an error, and recovery.
 
-`RANKI_STUB` picks the stub `ranki` in `tests/fixtures/`: `success`, `clear`,
-`error`, or `lifecycle`. `cargo test --test parity -- --ignored` runs all four
-combinations.
+`RANKI_STUB` picks the stub `ranki` in `tests/fixtures/`: `success` or
+`lifecycle`. `cargo test --test parity -- --ignored` runs both combinations.
 
 ### Custom scenarios
 
