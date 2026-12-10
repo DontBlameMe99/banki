@@ -1,15 +1,16 @@
 //! Tests for event routing and ipc payload decoding. The cache is
 //! process-global, so every test runs under `Isolated`.
 
-use std::sync::{Mutex, MutexGuard};
+use std::sync::MutexGuard;
 
 use noctalia_rs::{Context, Op};
 use serde_json::{Value, json};
 
 use super::{dispatch, lock, render_cached, reset_cache, sampled};
-use crate::test_support::{bar_context, render_tree, tooltip_text};
-
-static TEST_SERIAL: Mutex<()> = Mutex::new(());
+use crate::render;
+use crate::test_support::{
+    TEST_SERIAL, bar_context, render_tree, tooltip_text,
+};
 
 struct Isolated {
     _serial: MutexGuard<'static, ()>,
@@ -19,6 +20,7 @@ impl Isolated {
     fn new() -> Self {
         let serial = lock(&TEST_SERIAL);
         reset_cache();
+        render::clear_frame_cache();
         Self { _serial: serial }
     }
 }
@@ -37,6 +39,7 @@ fn sample_context(payload: Value) -> Context {
 }
 
 fn sample_payload(payload: Value) -> Vec<Op> {
+    render::clear_frame_cache();
     sampled(&sample_context(payload))
 }
 
@@ -81,6 +84,7 @@ fn test_successful_sample_clears_previous_error() {
         tooltip_text(&missing)
             .contains("ranki is not installed or not on PATH")
     );
+    render::clear_frame_cache();
     let cached = render_cached(&bar_context(json!({})));
     assert!(
         tooltip_text(&cached).contains("ranki is not installed or not on PATH")
@@ -167,6 +171,7 @@ fn test_sample_payload_flags_and_bytes_are_honored() {
 fn test_empty_error_payload_falls_back_to_a_message() {
     let _isolated = Isolated::new();
     for error in ["", "   "] {
+        render::clear_frame_cache();
         let ops = sample_payload(json!({ "event": "sample", "error": error }));
         assert!(
             tooltip_text(&ops).contains("ranki stats failed"),
@@ -236,6 +241,7 @@ fn check_model(
     // Two-sided: the error row appears exactly when the last step failed, so
     // a stale error surviving a good sample also fails here.
     assert_eq!(tooltip_text(ops).contains("boom-"), model.1.is_some());
+    render::clear_frame_cache();
     let cached = render_cached(ctx);
     assert_eq!(number(&cached), expected_badge(model.0));
     assert_eq!(tooltip_text(&cached).contains("boom-"), model.1.is_some());
@@ -289,6 +295,7 @@ fn check_event_case(code: usize) {
     let (event, payload, is_sample) = event_cases()[code].clone();
     let ctx = event_context(event, payload);
     let before = fingerprint();
+    render::clear_frame_cache();
     let ops = dispatch(&ctx).expect("dispatch");
     let after = fingerprint();
     assert_eq!(before == after, !is_sample, "case {code}: {event}");
@@ -301,6 +308,7 @@ fn check_event_case(code: usize) {
 }
 
 fn fingerprint() -> (Option<String>, bool) {
+    render::clear_frame_cache();
     let ops = render_cached(&bar_context(json!({})));
     (number(&ops), tooltip_text(&ops).contains("boom-Z"))
 }

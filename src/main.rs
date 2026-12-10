@@ -64,7 +64,10 @@ fn plugin_with_translations() -> Plugin {
 fn dispatch(ctx: &Context) -> Result<Vec<Op>> {
     match ctx.event.as_str() {
         "render" | "config_changed" => Ok(render_cached(ctx)),
-        "ipc" if ctx.payload_str("event").as_deref() == Some("sample") => {
+        "ipc"
+            if ctx.payload.get("event").and_then(Value::as_str)
+                == Some("sample") =>
+        {
             Ok(sampled(ctx))
         }
         _ => Ok(Vec::new()),
@@ -136,17 +139,31 @@ fn sampled(ctx: &Context) -> Vec<Op> {
 /// the sample defaults instead of failing. A timeout wins over truncation:
 /// a killed process has no trustworthy output either way.
 fn parse_sample(ctx: &Context) -> ranki::Result<ranki::Stats> {
-    let stdout = ctx.payload_bytes("stdout").unwrap_or_default();
-    let stderr = ctx.payload_str("stderr").unwrap_or_default();
+    let owned;
+    let stdout: &[u8] =
+        if let Some(Value::String(text)) = ctx.payload.get("stdout") {
+            text.as_bytes()
+        } else {
+            owned = ctx.payload_bytes("stdout").unwrap_or_default();
+            owned.as_bytes()
+        };
+    // The runner reports -1 when it never collected an exit code.
+    let exit_code = ctx
+        .payload
+        .get("exit_code")
+        .and_then(Value::as_i64)
+        .unwrap_or(-1);
+    // Stderr only reaches the error message on failure, so a good sample
+    // never reads it.
+    let stderr = if exit_code != 0 {
+        ctx.payload_str("stderr").unwrap_or_default()
+    } else {
+        String::new()
+    };
     ranki::parse_sample(ranki::Sample {
-        stdout: &stdout,
+        stdout,
         stderr: &stderr,
-        // The runner reports -1 when it never collected an exit code.
-        exit_code: ctx
-            .payload
-            .get("exit_code")
-            .and_then(Value::as_i64)
-            .unwrap_or(-1),
+        exit_code,
         timed_out: ctx
             .payload
             .get("timed_out")
