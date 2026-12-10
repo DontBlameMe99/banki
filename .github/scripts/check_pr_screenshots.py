@@ -45,7 +45,7 @@ CODE_NAMES = {"Dockerfile", "Justfile", "Makefile"}
 HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 CODE_SPAN = re.compile(r"(`+)(?!`).*?(?<!`)\1(?!`)", re.DOTALL)
 FENCE_BLOCK = re.compile(
-    r"^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n.*?(?:^[ \t]{0,3}\1+[ \t]*$|\Z)",
+    r"^[ \t]{0,3}([`~])(\1{2,})[^\n]*\n.*?(?:^[ \t]{0,3}\1\2\1*[ \t]*$|\Z)",
     re.DOTALL | re.MULTILINE,
 )
 MARKDOWN_IMAGE = re.compile(r"!\[[^\]]*\]\(\s*(?:<([^>]+)>|([^\s)]+))")
