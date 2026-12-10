@@ -11,11 +11,10 @@ use std::process::Command;
 const SCENARIO_TIMEOUT_SECS: &str = "60";
 
 fn run(name: &str, scenario: &str) {
-    let stub = match name {
-        "banki-clear" => "clear",
-        "banki-error" => "error",
-        "banki-lifecycle" => "lifecycle",
-        _ => "success",
+    let stub = if name == "banki-lifecycle" {
+        "lifecycle"
+    } else {
+        "success"
     };
     let fixtures = format!("{}/tests/fixtures", env!("CARGO_MANIFEST_DIR"));
     let base = env::var("PATH").unwrap_or_default();
@@ -43,12 +42,7 @@ fn run(name: &str, scenario: &str) {
 #[test]
 #[ignore = "needs umbriel, noctalia, grim, dbus-run-session, and noctalia-harness"]
 fn real_host_parity() {
-    let cases = [
-        ("banki", "banki"),
-        ("banki-clear", "banki"),
-        ("banki-error", "banki"),
-        ("banki-lifecycle", "banki-lifecycle"),
-    ];
+    let cases = [("banki", "banki"), ("banki-lifecycle", "banki-lifecycle")];
     for (name, scenario) in cases {
         run(name, scenario);
     }

@@ -63,10 +63,10 @@ pub fn parse_sample(sample: Sample<'_>) -> Result<Stats> {
     parse(stdout)
 }
 
-/// Reads `new=N learning=N review=N total=N`. Unknown keys are ignored and
-/// a repeated key keeps its last value. An invalid value for a known key
-/// fails the whole parse even when a later token repeats the key, so the
-/// first invalid occurrence is the error reported.
+/// Reads `new=N learning=N review=N total=N`. Unknown keys are ignored. An
+/// invalid value for a known key fails the whole parse even when a later
+/// token repeats the key, so the first invalid occurrence is the error
+/// reported.
 pub fn parse(stdout: &str) -> Result<Stats> {
     let (mut new, mut learning, mut review, mut total) =
         (None, None, None, None);
@@ -122,7 +122,6 @@ mod tests {
             truncated: false,
         }
     }
-
     #[test]
     fn test_parse_valid_stats_ignores_total() {
         let stats =

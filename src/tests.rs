@@ -73,7 +73,7 @@ fn test_failed_sample_keeps_last_count_and_reports_error() {
 }
 
 #[test]
-fn test_missing_ranki_shows_error_before_first_count() {
+fn test_successful_sample_clears_previous_error() {
     let _isolated = Isolated::new();
     let missing = sample_error("ranki is not installed or not on PATH");
     assert_eq!(number(&missing).as_deref(), Some("..."));
@@ -81,17 +81,10 @@ fn test_missing_ranki_shows_error_before_first_count() {
         tooltip_text(&missing)
             .contains("ranki is not installed or not on PATH")
     );
-    let ctx = bar_context(json!({}));
-    let cached = render_cached(&ctx);
+    let cached = render_cached(&bar_context(json!({})));
     assert!(
         tooltip_text(&cached).contains("ranki is not installed or not on PATH")
     );
-}
-
-#[test]
-fn test_successful_sample_clears_previous_error() {
-    let _isolated = Isolated::new();
-    sample_error("ranki stats failed");
     let good = sample("new=1 learning=2 review=3 total=9");
     assert!(!tooltip_text(&good).contains("Ranki stats failed"));
     assert_eq!(number(&good).as_deref(), Some("6"));

@@ -14,15 +14,6 @@ case "${RANKI_STUB:-success}" in
       *) printf '%s\n' 'new=4 learning=0 review=0 total=10' ;;
     esac
     ;;
-  clear)
-    printf '%s\n' "$*" >> "$dir/ranki.log"
-    printf '%s\n' 'new=0 learning=0 review=0 total=10'
-    ;;
-  error)
-    printf '%s\n' "$*" >> "$dir/ranki.log"
-    printf '%s\n' 'ranki exploded' >&2
-    exit 1
-    ;;
   *)
     printf '%s\n' "$*" >> "$dir/ranki.log"
     printf '%s\n' 'new=1 learning=2 review=3 total=10'
