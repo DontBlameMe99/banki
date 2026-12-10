@@ -94,7 +94,13 @@ fn render_cached(ctx: &Context) -> Vec<Op> {
 fn sampled(ctx: &Context) -> Vec<Op> {
     let parsed = ctx.payload_str("error").map_or_else(
         || parse_sample(ctx),
-        |message| Err(ranki::Error::new(message)),
+        |message| {
+            Err(ranki::Error::new(if message.trim().is_empty() {
+                "ranki stats failed".to_owned()
+            } else {
+                message
+            }))
+        },
     );
     let current = parsed.map_or_else(
         |error| state::record_error(error.to_string()),
