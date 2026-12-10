@@ -263,6 +263,7 @@ mod tests {
         assert_eq!(tree["children"].as_array().map(Vec::len), Some(1));
         assert_eq!(tree["children"][0]["kind"], "label");
         assert_eq!(tree["children"][0]["props"]["text"], "8");
+        assert_eq!(tooltip_value(&ops)[2]["value"], "3");
     }
 
     #[test]
