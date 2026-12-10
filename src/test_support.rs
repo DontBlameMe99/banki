@@ -4,7 +4,8 @@ use std::process;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use noctalia_rs::{Context, Op, Parts};
+use noctalia_rs::compat::Parts;
+use noctalia_rs::{Context, Op};
 use serde_json::{Value, json};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
