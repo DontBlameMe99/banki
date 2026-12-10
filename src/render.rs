@@ -641,6 +641,15 @@ mod tests {
             env::temp_dir().join(format!("banki-icon-fault-{}", process::id()));
         assert!(fs::create_dir_all(&dir).is_ok());
         let _ = fs::remove_file(dir.join(ICON_SOURCE));
+        // A missing pluginDir host value also falls back to the bundled icon.
+        let ctx = context(
+            json!({}),
+            json!({
+                "colors": { "primary": "#654321" },
+                "bar": { "vertical": false },
+            }),
+        );
+        assert_eq!(icon_path(&ctx), ICON_SOURCE);
         let ctx = context(
             json!({}),
             json!({
