@@ -1,39 +1,24 @@
-//! Crate root and plugin entry point for the `banki-helper` binary.
-//!
-//! `noctalia-rs-build` generates `plugin()` into `OUT_DIR` and it is included
-//! here, so this module holds the parts the generated code cannot supply: the
-//! translation table, the event handler, and the decoding of Noctalia's ipc
-//! payload. Everything else has a module of its own: `ranki` runs and parses
-//! `ranki stats`, `state` keeps the last result, and `render` turns a result
-//! into bar ops.
-//!
-//! The generated `plugin()` refers to `dispatch` by bare name, so the handler
-//! has to stay at the crate root.
+//! Crate root and plugin entry for `banki-helper`. The generated
+//! `plugin()` refers to `dispatch` by bare name, so it stays here.
 
 mod ranki;
 mod render;
-mod state;
-mod sync;
+
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
 mod tests;
 
 use std::process::ExitCode;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use noctalia_rs::{Context, Op, Plugin, Result};
 use serde_json::Value;
 
 include!(concat!(env!("OUT_DIR"), "/generated.rs"));
 
-/// Every user-facing string the generated settings and the tooltip look up.
-///
-/// Keys are dotted translation paths: `test_support` rebuilds the nested tree
-/// the host expects by splitting on `.`, so each key's last segment is the
-/// leaf. Values are the text the user reads, so they stay verbatim.
+/// Every user-facing string the generated settings and tooltip look up.
 const TRANSLATIONS: &[(&str, &str)] = &[
-    // Settings. A refresh interval and an accent fallback are not obvious from
-    // their labels, so those two carry a description.
     ("settings.refresh_seconds.label", "Refresh interval"),
     (
         "settings.refresh_seconds.description",
@@ -47,7 +32,6 @@ const TRANSLATIONS: &[(&str, &str)] = &[
         "settings.follow_accent.description",
         "Tints the icon and number from the palette. Off uses the bundled icon color.",
     ),
-    // Tooltip rows.
     ("tooltip.reviews", "Reviews due now"),
     ("tooltip.learning", "Learning due now"),
     ("tooltip.new", "New due now"),
@@ -55,11 +39,16 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("tooltip.waiting", "Waiting for ranki data"),
 ];
 
+/// Locks a module cache, ignoring poisoning: every entry is rebuilt
+/// wholesale by the next event, so there is no half-written state to protect.
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn main() -> ExitCode {
     noctalia_rs::run(&plugin_with_translations())
 }
 
-/// The generated plugin with its translations attached.
 fn plugin_with_translations() -> Plugin {
     let mut plugin = plugin();
     for (key, value) in TRANSLATIONS {
@@ -82,63 +71,91 @@ fn dispatch(ctx: &Context) -> Result<Vec<Op>> {
     }
 }
 
-/// Renders the last known result, used by every event that only needs a
-/// repaint.
-fn render_cached(ctx: &Context) -> Vec<Op> {
-    let cached = state::cached();
-    render::ops(ctx, state::view(cached.as_ref()))
+/// Last successful stats and the latest error, kept in one process-wide
+/// cache so a repaint never needs to call ranki again.
+#[derive(Clone, Default)]
+struct Cached {
+    stats: Option<ranki::Stats>,
+    error: Option<String>,
 }
 
-/// Renders one sample payload. A good parse replaces the stats and clears the
-/// error; a bad one records the error and keeps the last stats on screen.
+static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
+
+fn cached() -> Option<Cached> {
+    lock(&CACHE).clone()
+}
+
+fn store(stats: ranki::Stats) -> Cached {
+    let entry = Cached {
+        stats: Some(stats),
+        error: None,
+    };
+    *lock(&CACHE) = Some(entry.clone());
+    entry
+}
+
+fn record_error(message: String) -> Cached {
+    let mut guard = lock(&CACHE);
+    let entry = guard.get_or_insert_default();
+    entry.error = Some(message);
+    entry.clone()
+}
+
+#[cfg(test)]
+fn reset_cache() {
+    *lock(&CACHE) = None;
+}
+
+fn render_cached(ctx: &Context) -> Vec<Op> {
+    let cached = cached();
+    let stats = cached.as_ref().and_then(|entry| entry.stats.as_ref());
+    let error = cached.as_ref().and_then(|entry| entry.error.as_deref());
+    render::ops(ctx, stats, error)
+}
+
+/// A good sample replaces the stats and clears the error. A bad one records
+/// the error and keeps the last stats on screen.
 fn sampled(ctx: &Context) -> Vec<Op> {
-    let parsed = ctx.payload_str("error").map_or_else(
-        || parse_sample(ctx),
+    let current = ctx.payload_str("error").map_or_else(
+        || match parse_sample(ctx) {
+            Ok(stats) => store(stats),
+            Err(error) => record_error(error),
+        },
         |message| {
-            Err(ranki::Error::new(if message.trim().is_empty() {
+            record_error(if message.trim().is_empty() {
                 "ranki stats failed".to_owned()
             } else {
                 message
-            }))
+            })
         },
     );
-    let current = parsed.map_or_else(
-        |error| state::record_error(error.to_string()),
-        state::store,
-    );
-    render::ops(ctx, state::view(Some(&current)))
+    render::ops(ctx, current.stats.as_ref(), current.error.as_deref())
 }
 
-/// Decodes Noctalia's async-runner payload into a `ranki::Sample`. A field the
-/// runner omits falls back to the sample defaults instead of failing.
+/// Decodes one async-runner payload. A field the runner omits falls back to
+/// the sample defaults instead of failing. A timeout wins over truncation:
+/// a killed process has no trustworthy output either way.
 fn parse_sample(ctx: &Context) -> ranki::Result<ranki::Stats> {
     let stdout = ctx.payload_bytes("stdout").unwrap_or_default();
     let stderr = ctx.payload_str("stderr").unwrap_or_default();
-    // A timeout wins over truncation: a process we killed has no trustworthy
-    // output either way.
-    let status = if bool_or(&ctx.payload, "timed_out", false) {
-        ranki::Status::TimedOut
-    } else if bool_or(&ctx.payload, "stdout_truncated", false) {
-        ranki::Status::Truncated
-    } else {
-        ranki::Status::Complete
-    };
     ranki::parse_sample(ranki::Sample {
         stdout: &stdout,
         stderr: &stderr,
         // The runner reports -1 when it never collected an exit code.
-        exit_code: i64_or(&ctx.payload, "exit_code", -1),
-        status,
+        exit_code: ctx
+            .payload
+            .get("exit_code")
+            .and_then(Value::as_i64)
+            .unwrap_or(-1),
+        timed_out: ctx
+            .payload
+            .get("timed_out")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        truncated: ctx
+            .payload
+            .get("stdout_truncated")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     })
-}
-
-/// A boolean field of an ipc payload, or `default` when the runner omits it.
-fn bool_or(payload: &Value, key: &str, default: bool) -> bool {
-    payload.get(key).and_then(Value::as_bool).unwrap_or(default)
-}
-
-/// An integer field of an ipc payload, or `default` when it is absent or is
-/// not an integer.
-fn i64_or(payload: &Value, key: &str, default: i64) -> i64 {
-    payload.get(key).and_then(Value::as_i64).unwrap_or(default)
 }
