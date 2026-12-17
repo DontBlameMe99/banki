@@ -66,12 +66,17 @@ jobs:
       - name: Check
         run: |
           cargo fmt --check
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --locked
 
 
       - name: Check the catalog
         run: python3 .github/scripts/check-catalog.py
+
+      - name: Check static invariants and workflow scripts
+        run: |
+          python3 .github/scripts/test_invariants.py
+          python3 .github/scripts/test_scripts.py
 
       - name: Push the version bump
         if: ${{ !inputs.dry_run }}

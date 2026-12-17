@@ -682,6 +682,26 @@ mod tests {
         assert_eq!(icon_path(&ctx), expected.to_string_lossy().into_owned());
     }
 
+    #[test]
+    fn test_hex_color_shapes() {
+        for accent in ["#abc", "#abcd", "#123456", "#12345678", "#ABCDEF"] {
+            assert!(is_hex_color(accent), "{accent}");
+        }
+        for accent in [
+            "",
+            "#",
+            "#ab",
+            "#abcde",
+            "#abcdef0",
+            "#abcdef012",
+            "abc123",
+            "#xyz",
+            "#12345g",
+        ] {
+            assert!(!is_hex_color(accent), "{accent}");
+        }
+    }
+
     fn icon_path(ctx: &Context) -> String {
         clear_frame_cache();
         let rendered = ops(ctx, Some(&stats(3)), None);

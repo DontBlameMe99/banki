@@ -151,9 +151,25 @@ mod tests {
                 .expect_err("bad count"),
             "invalid new count from ranki: abc"
         );
-        // Every key must be reported.
+        // Every key must be reported, including an empty sample.
+        for missing in ["new", "learning", "review", "total"] {
+            let report = [
+                ("new", "new=1"),
+                ("learning", "learning=2"),
+                ("review", "review=3"),
+                ("total", "total=9"),
+            ]
+            .into_iter()
+            .filter_map(|(key, token)| (key != missing).then_some(token))
+            .collect::<Vec<_>>()
+            .join(" ");
+            assert_eq!(
+                parse(&report).expect_err("missing key"),
+                "ranki stats did not report new, learning, review, and total"
+            );
+        }
         assert_eq!(
-            parse("new=1 learning=2 review=3").expect_err("missing total"),
+            parse("").expect_err("empty sample"),
             "ranki stats did not report new, learning, review, and total"
         );
         // The due sum saturates instead of overflowing.

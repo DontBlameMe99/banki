@@ -34,9 +34,11 @@ jobs:
       - name: Check
         run: |
           cargo fmt --check
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --locked
           python3 .github/scripts/check-catalog.py
+          python3 .github/scripts/test_invariants.py
+          python3 .github/scripts/test_scripts.py
 
       - name: Commit and open a pull request
         env:
